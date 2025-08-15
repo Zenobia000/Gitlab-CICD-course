@@ -1,0 +1,61 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: deployment-app-pdb
+  labels:
+    app: deployment-app
+    component: availability
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: deployment-app
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: deployment-app-blue-pdb
+  labels:
+    app: deployment-app
+    component: availability
+    color: blue
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: deployment-app
+      color: blue
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: deployment-app-green-pdb
+  labels:
+    app: deployment-app
+    component: availability
+    color: green
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: deployment-app
+      color: green
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: deployment-app-canary-pdb
+  labels:
+    app: deployment-app
+    component: availability
+    purpose: canary
+spec:
+  minAvailable: 0  # 金絲雀可以完全中斷
+  selector:
+    matchLabels:
+      app: deployment-app
+      type: canary
+

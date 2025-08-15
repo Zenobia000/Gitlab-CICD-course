@@ -1,0 +1,119 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: deployment-app
+  labels:
+    app: deployment-app
+    component: service
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 5000
+    protocol: TCP
+    name: http
+  selector:
+    app: deployment-app
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: deployment-app-live
+  labels:
+    app: deployment-app
+    component: service
+    purpose: blue-green-live
+  annotations:
+    description: "Blue-Green deployment live service"
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 5000
+    protocol: TCP
+    name: http
+  selector:
+    app: deployment-app
+    version: blue  # 這會在藍綠部署時動態更新
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: deployment-app-blue
+  labels:
+    app: deployment-app
+    component: service
+    color: blue
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 5000
+    protocol: TCP
+    name: http
+  selector:
+    app: deployment-app
+    color: blue
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: deployment-app-green
+  labels:
+    app: deployment-app
+    component: service
+    color: green
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 5000
+    protocol: TCP
+    name: http
+  selector:
+    app: deployment-app
+    color: green
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: deployment-app-canary
+  labels:
+    app: deployment-app
+    component: service
+    purpose: canary
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 5000
+    protocol: TCP
+    name: http
+  selector:
+    app: deployment-app
+    type: canary
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: deployment-app-stable
+  labels:
+    app: deployment-app
+    component: service
+    purpose: stable
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 5000
+    protocol: TCP
+    name: http
+  selector:
+    app: deployment-app
+    type: stable
+

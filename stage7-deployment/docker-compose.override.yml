@@ -1,0 +1,41 @@
+# 🔧 Docker Compose Override 配置
+# 本檔案用於本地開發環境的特定配置
+
+version: '3.8'
+
+services:
+  # 開發環境特定配置
+  deployment-app:
+    environment:
+      - FLASK_DEBUG=1
+      - FLASK_ENV=development
+      - LOG_LEVEL=DEBUG
+    volumes:
+      - .:/app:cached  # 熱重載
+      - /app/__pycache__  # 排除快取
+    command: flask run --host=0.0.0.0 --port=5000 --reload
+
+  # 開發用資料庫 (較小的資源配置)
+  postgres:
+    environment:
+      - POSTGRES_DB=deployment_app_dev
+    command: postgres -c log_statement=all -c log_destination=stderr
+
+  # 開發用 Redis (無持久化)
+  redis:
+    command: redis-server --save "" --appendonly no
+
+  # 開發監控 (較少資源)
+  prometheus:
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=24h'  # 較短保留時間
+      - '--web.enable-lifecycle'
+
+  # 開發用 Grafana
+  grafana:
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin  # 簡化密碼
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel,grafana-worldmap-panel
+

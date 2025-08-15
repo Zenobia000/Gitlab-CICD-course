@@ -1,0 +1,255 @@
+# 🐳 Stage 5 - Docker Compose 配置
+# 學習目標：展示多服務快取策略和容器編排
+
+version: '3.8'
+
+services:
+  # ==========================================
+  # 建置服務 - 展示建置快取
+  # ==========================================
+  builder:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: builder
+      cache_from:
+        - build-cache:base
+        - build-cache:dependencies
+        - build-cache:builder
+      args:
+        BUILDKIT_INLINE_CACHE: 1
+    image: stage5-builder:latest
+    container_name: stage5-builder
+    volumes:
+      - build_cache:/app/.cache
+      - build_output:/app/build
+    environment:
+      - BUILD_OPTIMIZATION=true
+      - ENABLE_PARALLEL_BUILD=true
+      - CACHE_VERSION=v1
+    command: >
+      sh -c "
+        python build_app.py --module all --parallel --cache-dir /app/.cache &&
+        python build_app.py --stats
+      "
+    networks:
+      - build_network
+
+  # ==========================================
+  # 應用服務 - 生產環境
+  # ==========================================
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+      cache_from:
+        - stage5-builder:latest
+      args:
+        BUILDKIT_INLINE_CACHE: 1
+    image: stage5-app:latest
+    container_name: stage5-app
+    ports:
+      - "5000:5000"
+    volumes:
+      - build_output:/app/build:ro
+      - app_cache:/app/.cache
+      - app_logs:/app/logs
+    environment:
+      - FLASK_ENV=production
+      - PYTHONUNBUFFERED=1
+      - CACHE_VERSION=v1
+    depends_on:
+      - builder
+      - redis
+    networks:
+      - build_network
+      - app_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # ==========================================
+  # 開發服務 - 開發環境
+  # ==========================================
+  dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    image: stage5-dev:latest
+    container_name: stage5-dev
+    ports:
+      - "5001:5000"
+    volumes:
+      - .:/app
+      - dev_cache:/app/.cache
+      - /app/.venv  # 匿名卷避免覆蓋
+    environment:
+      - FLASK_ENV=development
+      - FLASK_DEBUG=1
+      - PYTHONUNBUFFERED=1
+    command: >
+      sh -c "
+        python build_app.py --module all --incremental &&
+        python -m flask run --host=0.0.0.0 --port=5000
+      "
+    networks:
+      - build_network
+    profiles:
+      - dev
+
+  # ==========================================
+  # 測試服務 - CI/CD 測試
+  # ==========================================
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: testing
+    image: stage5-test:latest
+    container_name: stage5-test
+    volumes:
+      - test_results:/app/test_results
+      - test_cache:/app/.cache
+    environment:
+      - PYTHONUNBUFFERED=1
+      - CI=true
+    command: >
+      sh -c "
+        python -m pytest test_build_app.py -v --cov=. --cov-report=html:/app/test_results/coverage &&
+        python build_app.py --module all --stats > /app/test_results/build_stats.json
+      "
+    networks:
+      - build_network
+    profiles:
+      - test
+
+  # ==========================================
+  # Redis 服務 - 快取後端
+  # ==========================================
+  redis:
+    image: redis:7-alpine
+    container_name: stage5-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+      - ./redis.conf:/usr/local/etc/redis/redis.conf:ro
+    command: redis-server /usr/local/etc/redis/redis.conf
+    networks:
+      - app_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ==========================================
+  # 快取清理服務 - 定期維護
+  # ==========================================
+  cache_cleaner:
+    image: stage5-app:latest
+    container_name: stage5-cache-cleaner
+    volumes:
+      - build_cache:/app/.cache
+      - app_cache:/app/app_cache
+    environment:
+      - CACHE_CLEANUP_INTERVAL=3600  # 1 hour
+      - CACHE_MAX_SIZE_MB=1024       # 1GB
+    command: >
+      sh -c "
+        while true; do
+          echo '🧹 開始快取清理...'
+          find /app/.cache -type f -atime +7 -delete
+          find /app/app_cache -type f -atime +3 -delete
+          echo '✅ 快取清理完成'
+          sleep \$${CACHE_CLEANUP_INTERVAL}
+        done
+      "
+    networks:
+      - build_network
+    profiles:
+      - maintenance
+
+  # ==========================================
+  # 監控服務 - 建置和快取監控
+  # ==========================================
+  monitor:
+    image: prom/prometheus:latest
+    container_name: stage5-monitor
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--web.enable-lifecycle'
+    networks:
+      - app_network
+    profiles:
+      - monitoring
+
+# ==========================================
+# 網路設定
+# ==========================================
+networks:
+  build_network:
+    driver: bridge
+    name: stage5_build
+  app_network:
+    driver: bridge
+    name: stage5_app
+
+# ==========================================
+# 卷設定 - 持久化快取和資料
+# ==========================================
+volumes:
+  # 建置相關快取
+  build_cache:
+    name: stage5_build_cache
+    driver: local
+  build_output:
+    name: stage5_build_output
+    driver: local
+  
+  # 應用相關卷
+  app_cache:
+    name: stage5_app_cache
+    driver: local
+  app_logs:
+    name: stage5_app_logs
+    driver: local
+  
+  # 開發環境卷
+  dev_cache:
+    name: stage5_dev_cache
+    driver: local
+  
+  # 測試相關卷
+  test_results:
+    name: stage5_test_results
+    driver: local
+  test_cache:
+    name: stage5_test_cache
+    driver: local
+  
+  # 資料庫和快取
+  redis_data:
+    name: stage5_redis_data
+    driver: local
+  
+  # 監控資料
+  prometheus_data:
+    name: stage5_prometheus_data
+    driver: local
+

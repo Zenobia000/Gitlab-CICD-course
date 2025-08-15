@@ -1,0 +1,606 @@
+# 🛡️ 階段六：安全掃描和進階測試
+# 學習目標：掌握企業級安全掃描、程式碼品質檢查和進階測試策略
+
+# 全域變數
+variables:
+  APP_NAME: "security-test-app"
+  APP_VERSION: "6.0.0"
+  # 安全掃描配置
+  SECURITY_SCAN_LEVEL: "high"
+  SONARQUBE_PROJECT_KEY: "$CI_PROJECT_NAME"
+  SONARQUBE_PROJECT_NAME: "$CI_PROJECT_NAME"
+  # 測試配置
+  COVERAGE_THRESHOLD: "80"
+  PERFORMANCE_THRESHOLD: "5000"  # 5秒
+  # 工具版本
+  BANDIT_VERSION: "1.7.5"
+  SAFETY_VERSION: "2.3.5"
+  SEMGREP_VERSION: "1.45.0"
+
+# 執行階段
+stages:
+  - prepare        # 準備和環境設定
+  - static-analysis # 靜態分析 (SAST)
+  - quality-check  # 程式碼品質檢查
+  - security-scan  # 安全掃描
+  - test          # 進階測試
+  - dynamic-test  # 動態測試 (DAST)
+  - performance   # 效能測試
+  - compliance    # 合規性檢查
+  - report        # 報告生成和分析
+
+# 🔧 準備階段 - 環境和工具設定
+security_environment_setup:
+  stage: prepare
+  tags:
+    - analytics
+    - devops
+  cache:
+    key: "security-tools-$CI_COMMIT_REF_SLUG"
+    paths:
+      - .security_cache/
+    policy: pull-push
+  before_script:
+    - echo "🔧 設定安全測試環境"
+    - mkdir -p .security_cache reports
+  script:
+    - cd stage6-security-tests
+    - echo "📋 安全掃描環境資訊"
+    - echo "專案：$CI_PROJECT_NAME"
+    - echo "分支：$CI_COMMIT_BRANCH"
+    - echo "提交：$CI_COMMIT_SHA"
+    - echo "安全等級：$SECURITY_SCAN_LEVEL"
+    - echo "覆蓋率門檻：$COVERAGE_THRESHOLD%"
+    - echo "效能門檻：$PERFORMANCE_THRESHOLD ms"
+    - |
+      # 安裝安全掃描工具
+      pip install bandit==$BANDIT_VERSION safety==$SAFETY_VERSION
+      pip install semgrep pytest-cov pytest-benchmark
+      pip install sonar-scanner lizard radon
+      echo "✅ 安全工具安裝完成"
+  artifacts:
+    paths:
+      - .security_cache/
+    expire_in: 1 hour
+
+dependency_audit:
+  stage: prepare
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "📦 依賴安全性審核"
+    - cd stage6-security-tests
+    - |
+      # 生成依賴清單
+      pip freeze > requirements_freeze.txt
+      
+      # Safety 掃描已知漏洞
+      echo "🔍 掃描已知漏洞..."
+      safety check --json --output reports/safety_report.json || true
+      safety check --short-report || true
+      
+      # pip-audit 額外檢查
+      pip install pip-audit
+      pip-audit --format=json --output=reports/pip_audit.json || true
+      pip-audit --desc || true
+    - echo "✅ 依賴審核完成"
+  artifacts:
+    name: "dependency-audit-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/safety_report.json
+      - stage6-security-tests/reports/pip_audit.json
+      - stage6-security-tests/requirements_freeze.txt
+    expire_in: 1 week
+    reports:
+      junit: stage6-security-tests/reports/pip_audit.json
+
+# 🔍 靜態分析階段 - SAST 安全掃描
+bandit_sast_scan:
+  stage: static-analysis
+  tags:
+    - analytics
+    - devops
+  dependencies:
+    - security_environment_setup
+  script:
+    - echo "🛡️ Bandit SAST 安全掃描"
+    - cd stage6-security-tests
+    - |
+      # 高信心度掃描
+      bandit -r . -f json -o reports/bandit_high.json -i -ll
+      
+      # 中等信心度掃描
+      bandit -r . -f json -o reports/bandit_medium.json -i -l
+      
+      # 詳細報告
+      bandit -r . -f html -o reports/bandit_report.html
+      bandit -r . -f txt -o reports/bandit_summary.txt
+      
+      echo "📊 Bandit 掃描統計："
+      bandit -r . --severity-level medium --confidence-level high || true
+    - echo "✅ Bandit SAST 掃描完成"
+  artifacts:
+    name: "bandit-sast-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/bandit_*.json
+      - stage6-security-tests/reports/bandit_*.html
+      - stage6-security-tests/reports/bandit_*.txt
+    expire_in: 1 week
+    reports:
+      sast: stage6-security-tests/reports/bandit_high.json
+  allow_failure: true
+
+semgrep_advanced_sast:
+  stage: static-analysis
+  tags:
+    - analytics
+    - devops
+  image: returntocorp/semgrep:latest
+  script:
+    - echo "🔬 Semgrep 進階 SAST 掃描"
+    - cd stage6-security-tests
+    - |
+      # 使用多個規則集進行掃描
+      semgrep --config=auto --json --output=reports/semgrep_auto.json . || true
+      semgrep --config=p/security-audit --json --output=reports/semgrep_security.json . || true
+      semgrep --config=p/python --json --output=reports/semgrep_python.json . || true
+      semgrep --config=p/flask --json --output=reports/semgrep_flask.json . || true
+      
+      # 產生人類可讀的報告
+      semgrep --config=auto --output=reports/semgrep_summary.txt . || true
+      
+      echo "📊 Semgrep 掃描完成"
+  artifacts:
+    name: "semgrep-sast-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/semgrep_*.json
+      - stage6-security-tests/reports/semgrep_*.txt
+    expire_in: 1 week
+    reports:
+      sast: stage6-security-tests/reports/semgrep_security.json
+  allow_failure: true
+
+# 📏 程式碼品質檢查階段
+code_quality_analysis:
+  stage: quality-check
+  tags:
+    - analytics
+    - devops
+  dependencies:
+    - security_environment_setup
+  script:
+    - echo "📏 程式碼品質分析"
+    - cd stage6-security-tests
+    - |
+      # Flake8 程式碼風格檢查
+      echo "🎨 Flake8 程式碼風格檢查"
+      flake8 . --output-file=reports/flake8_report.txt --format=html --htmldir=reports/flake8_html || true
+      flake8 . --statistics --count || true
+      
+      # Radon 複雜度分析
+      echo "🧮 Radon 複雜度分析"
+      radon cc . --json > reports/radon_complexity.json
+      radon cc . --show-complexity --min=B || true
+      radon mi . --json > reports/radon_maintainability.json
+      radon mi . --show --min=B || true
+      
+      # Lizard 程式碼度量
+      echo "🦎 Lizard 程式碼度量"
+      lizard . --output_file reports/lizard_report.html --html || true
+      lizard . --csv > reports/lizard_metrics.csv || true
+      
+      # Pylint 深度分析
+      echo "🔍 Pylint 深度程式碼分析"
+      pip install pylint
+      pylint *.py --output-format=json > reports/pylint_report.json || true
+      pylint *.py --output-format=html > reports/pylint_report.html || true
+    - echo "✅ 程式碼品質分析完成"
+  artifacts:
+    name: "code-quality-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/flake8_*
+      - stage6-security-tests/reports/radon_*
+      - stage6-security-tests/reports/lizard_*
+      - stage6-security-tests/reports/pylint_*
+    expire_in: 1 week
+    reports:
+      codequality: stage6-security-tests/reports/pylint_report.json
+
+sonarqube_analysis:
+  stage: quality-check
+  tags:
+    - analytics
+    - devops
+  image: sonarsource/sonar-scanner-cli:latest
+  variables:
+    SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"
+    GIT_DEPTH: "0"
+  cache:
+    key: "${CI_JOB_NAME}"
+    paths:
+      - .sonar/cache
+  script:
+    - echo "📊 SonarQube 程式碼品質分析"
+    - cd stage6-security-tests
+    - |
+      # 建立 SonarQube 配置
+      cat > sonar-project.properties << EOF
+      sonar.projectKey=$SONARQUBE_PROJECT_KEY
+      sonar.projectName=$SONARQUBE_PROJECT_NAME
+      sonar.projectVersion=$APP_VERSION
+      sonar.sources=.
+      sonar.python.coverage.reportPaths=reports/coverage.xml
+      sonar.python.xunit.reportPath=reports/pytest_report.xml
+      sonar.exclusions=**/*test*.py,**/test_*,**/__pycache__/**
+      EOF
+      
+      # 執行 SonarQube 掃描
+      sonar-scanner || echo "SonarQube 掃描完成 (需要 SonarQube 伺服器)"
+  only:
+    - main
+    - develop
+  allow_failure: true
+
+# 🔐 安全掃描階段
+secret_detection:
+  stage: security-scan
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🔍 機密資訊檢測"
+    - cd stage6-security-tests
+    - |
+      # 安裝機密檢測工具
+      pip install detect-secrets truffleHog3
+      
+      # detect-secrets 掃描
+      echo "🔐 detect-secrets 掃描"
+      detect-secrets scan --all-files --output reports/secrets_baseline.json . || true
+      detect-secrets audit reports/secrets_baseline.json || true
+      
+      # TruffleHog 掃描
+      echo "🐷 TruffleHog 掃描"
+      pip install truffleHog
+      trufflehog --json --output reports/trufflehog_report.json filesystem . || true
+      
+      # GitLeaks 風格的掃描 (模擬)
+      echo "📋 機密模式掃描"
+      python security_app.py --secret-scan --output reports/secret_patterns.json
+    - echo "✅ 機密資訊檢測完成"
+  artifacts:
+    name: "secret-detection-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/secrets_baseline.json
+      - stage6-security-tests/reports/trufflehog_report.json
+      - stage6-security-tests/reports/secret_patterns.json
+    expire_in: 1 week
+  allow_failure: true
+
+container_security_scan:
+  stage: security-scan
+  tags:
+    - analytics
+    - devops
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  script:
+    - echo "🐳 容器安全掃描"
+    - cd stage6-security-tests
+    - |
+      # 建置測試容器
+      docker build -t security-test-app:$CI_COMMIT_SHA .
+      
+      # Trivy 容器掃描
+      echo "🔍 Trivy 容器漏洞掃描"
+      docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+        -v $(pwd)/reports:/reports \
+        aquasec/trivy:latest image \
+        --format json --output /reports/trivy_container.json \
+        security-test-app:$CI_COMMIT_SHA || true
+      
+      # Docker Bench 安全檢查
+      echo "📋 Docker 安全基準檢查"
+      docker run --rm --net host --pid host --userns host --cap-add audit_control \
+        -e DOCKER_CONTENT_TRUST=$DOCKER_CONTENT_TRUST \
+        -v /var/lib:/var/lib:ro \
+        -v /var/run/docker.sock:/var/run/docker.sock:ro \
+        -v /usr/lib/systemd:/usr/lib/systemd:ro \
+        -v /etc:/etc:ro \
+        -v $(pwd)/reports:/reports \
+        docker/docker-bench-security > reports/docker_bench.txt || true
+      
+      echo "✅ 容器安全掃描完成"
+  artifacts:
+    name: "container-security-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/trivy_*.json
+      - stage6-security-tests/reports/docker_bench.txt
+    expire_in: 1 week
+  only:
+    - main
+    - develop
+  allow_failure: true
+
+# 🧪 進階測試階段
+unit_tests_with_coverage:
+  stage: test
+  tags:
+    - analytics
+    - devops
+  dependencies:
+    - security_environment_setup
+  script:
+    - echo "🧪 單元測試和覆蓋率分析"
+    - cd stage6-security-tests
+    - |
+      # 執行單元測試並生成覆蓋率報告
+      python -m pytest test_security_app.py \
+        --cov=. \
+        --cov-report=html:reports/coverage_html \
+        --cov-report=xml:reports/coverage.xml \
+        --cov-report=term \
+        --cov-fail-under=$COVERAGE_THRESHOLD \
+        --junit-xml=reports/pytest_report.xml \
+        -v
+      
+      # 覆蓋率統計
+      echo "📊 覆蓋率統計："
+      python -m coverage report --show-missing
+      
+      # 生成徽章
+      pip install coverage-badge
+      coverage-badge -o reports/coverage_badge.svg
+    - echo "✅ 單元測試和覆蓋率分析完成"
+  artifacts:
+    name: "test-coverage-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/coverage_html/
+      - stage6-security-tests/reports/coverage.xml
+      - stage6-security-tests/reports/pytest_report.xml
+      - stage6-security-tests/reports/coverage_badge.svg
+    expire_in: 1 week
+    reports:
+      junit: stage6-security-tests/reports/pytest_report.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: stage6-security-tests/reports/coverage.xml
+
+security_unit_tests:
+  stage: test
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🛡️ 安全功能單元測試"
+    - cd stage6-security-tests
+    - |
+      # 執行安全特定的測試
+      python -m pytest test_security_app.py::TestSecurityFeatures \
+        --junit-xml=reports/security_tests.xml \
+        -v
+      
+      # 驗證安全配置
+      python security_app.py --security-test --output reports/security_validation.json
+      
+      # OWASP 安全檢查清單驗證
+      python security_app.py --owasp-check --output reports/owasp_checklist.json
+    - echo "✅ 安全功能測試完成"
+  artifacts:
+    name: "security-tests-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/security_tests.xml
+      - stage6-security-tests/reports/security_validation.json
+      - stage6-security-tests/reports/owasp_checklist.json
+    expire_in: 1 week
+    reports:
+      junit: stage6-security-tests/reports/security_tests.xml
+
+# 🌐 動態測試階段 - DAST 掃描
+dast_web_security_scan:
+  stage: dynamic-test
+  tags:
+    - analytics
+    - devops
+  services:
+    - name: selenium/standalone-chrome:latest
+      alias: selenium
+  script:
+    - echo "🌐 DAST 動態安全掃描"
+    - cd stage6-security-tests
+    - |
+      # 啟動測試應用
+      python security_app.py --start-server &
+      APP_PID=$!
+      sleep 10
+      
+      # OWASP ZAP 基礎掃描
+      echo "🕷️ OWASP ZAP 動態掃描"
+      pip install python-owasp-zap-v2.4
+      python security_app.py --zap-scan --target http://localhost:5000 --output reports/zap_report.json || true
+      
+      # Selenium 安全測試
+      echo "🔍 Selenium 安全功能測試"
+      pip install selenium
+      python security_app.py --selenium-security-test --output reports/selenium_security.json || true
+      
+      # 停止測試應用
+      kill $APP_PID || true
+    - echo "✅ DAST 動態掃描完成"
+  artifacts:
+    name: "dast-scan-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/zap_report.json
+      - stage6-security-tests/reports/selenium_security.json
+    expire_in: 1 week
+  allow_failure: true
+
+# ⚡ 效能測試階段
+performance_benchmark_tests:
+  stage: performance
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "⚡ 效能基準測試"
+    - cd stage6-security-tests
+    - |
+      # pytest-benchmark 效能測試
+      python -m pytest test_security_app.py::TestPerformance \
+        --benchmark-json=reports/benchmark_results.json \
+        --benchmark-html=reports/benchmark_report.html \
+        -v
+      
+      # 記憶體使用分析
+      pip install memory-profiler psutil
+      python security_app.py --memory-profile --output reports/memory_analysis.json
+      
+      # 負載測試模擬
+      python security_app.py --load-test --duration 30 --output reports/load_test.json
+      
+      # 效能門檻檢查
+      python security_app.py --performance-check --threshold $PERFORMANCE_THRESHOLD --output reports/performance_check.json
+    - echo "✅ 效能測試完成"
+  artifacts:
+    name: "performance-tests-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/benchmark_results.json
+      - stage6-security-tests/reports/benchmark_report.html
+      - stage6-security-tests/reports/memory_analysis.json
+      - stage6-security-tests/reports/load_test.json
+      - stage6-security-tests/reports/performance_check.json
+    expire_in: 1 week
+
+# 📋 合規性檢查階段
+compliance_audit:
+  stage: compliance
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "📋 合規性稽核"
+    - cd stage6-security-tests
+    - |
+      # GDPR 合規性檢查
+      echo "🇪🇺 GDPR 合規性檢查"
+      python security_app.py --gdpr-check --output reports/gdpr_compliance.json
+      
+      # ISO 27001 安全控制檢查
+      echo "🔒 ISO 27001 安全控制檢查"
+      python security_app.py --iso27001-check --output reports/iso27001_compliance.json
+      
+      # PCI DSS 檢查 (如適用)
+      echo "💳 PCI DSS 合規性檢查"
+      python security_app.py --pci-check --output reports/pci_compliance.json
+      
+      # NIST 網路安全框架檢查
+      echo "🏛️ NIST 網路安全框架檢查"
+      python security_app.py --nist-check --output reports/nist_compliance.json
+      
+      # 合規性總結報告
+      python security_app.py --compliance-summary --output reports/compliance_summary.json
+    - echo "✅ 合規性稽核完成"
+  artifacts:
+    name: "compliance-audit-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/*_compliance.json
+      - stage6-security-tests/reports/compliance_summary.json
+    expire_in: 1 month
+  only:
+    - main
+    - /^release\/.*$/
+
+# 📊 報告生成和分析階段
+security_dashboard:
+  stage: report
+  tags:
+    - analytics
+    - devops
+  dependencies:
+    - bandit_sast_scan
+    - semgrep_advanced_sast
+    - secret_detection
+    - unit_tests_with_coverage
+    - security_unit_tests
+  script:
+    - echo "📊 安全儀表板生成"
+    - cd stage6-security-tests
+    - |
+      # 生成綜合安全報告
+      python security_app.py --generate-dashboard \
+        --input-dir reports \
+        --output reports/security_dashboard.html
+      
+      # 安全指標計算
+      python security_app.py --calculate-metrics \
+        --input-dir reports \
+        --output reports/security_metrics.json
+      
+      # 趨勢分析 (如果有歷史資料)
+      python security_app.py --trend-analysis \
+        --input-dir reports \
+        --output reports/security_trends.json || true
+      
+      # 風險評估摘要
+      python security_app.py --risk-assessment \
+        --input-dir reports \
+        --output reports/risk_assessment.json
+    - echo "✅ 安全儀表板生成完成"
+  artifacts:
+    name: "security-dashboard-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/security_dashboard.html
+      - stage6-security-tests/reports/security_metrics.json
+      - stage6-security-tests/reports/security_trends.json
+      - stage6-security-tests/reports/risk_assessment.json
+    expire_in: 1 month
+
+quality_gates:
+  stage: report
+  tags:
+    - analytics
+    - devops
+  dependencies:
+    - unit_tests_with_coverage
+    - code_quality_analysis
+    - performance_benchmark_tests
+  script:
+    - echo "🚪 品質門檻檢查"
+    - cd stage6-security-tests
+    - |
+      # 品質門檻驗證
+      python security_app.py --quality-gates \
+        --coverage-threshold $COVERAGE_THRESHOLD \
+        --performance-threshold $PERFORMANCE_THRESHOLD \
+        --security-level $SECURITY_SCAN_LEVEL \
+        --input-dir reports \
+        --output reports/quality_gates.json
+      
+      # 檢查是否通過所有門檻
+      if [ -f "reports/quality_gates.json" ]; then
+        PASSED=$(python -c "import json; data=json.load(open('reports/quality_gates.json')); print(data.get('all_passed', False))")
+        if [ "$PASSED" = "True" ]; then
+          echo "✅ 所有品質門檻檢查通過"
+        else
+          echo "❌ 部分品質門檻檢查未通過"
+          exit 1
+        fi
+      fi
+  artifacts:
+    name: "quality-gates-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage6-security-tests/reports/quality_gates.json
+    expire_in: 1 week
+
+# 📝 學習重點：
+# 1. SAST/DAST: 靜態和動態應用安全測試
+# 2. 依賴漏洞掃描: 第三方元件安全性
+# 3. 機密檢測: 避免機密資訊洩漏
+# 4. 程式碼品質: 複雜度、可維護性分析
+# 5. 效能測試: 基準測試和負載測試
+# 6. 合規性: GDPR、ISO27001、PCI DSS、NIST
+# 7. 品質門檻: 自動化品質控制
+# 8. 安全儀表板: 可視化安全狀態
+

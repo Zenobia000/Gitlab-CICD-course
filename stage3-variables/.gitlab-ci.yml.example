@@ -1,0 +1,241 @@
+# 🎯 階段三：環境變數和配置管理
+# 學習目標：掌握變數使用、機密管理、快取和 Artifacts
+
+# 定義全域變數
+variables:
+  APP_NAME: "cicd-config-app"
+  APP_VERSION: "3.0.0"
+  PYTHON_VERSION: "3.9"
+  # 測試環境配置
+  TEST_DATABASE_URL: "sqlite:///test.db"
+  TEST_REDIS_URL: "redis://localhost:6379/1"
+
+# 定義執行階段
+stages:
+  - setup       # 環境設定和變數驗證
+  - build       # 建置和配置載入
+  - test        # 多環境測試
+  - package     # 打包和 artifacts
+  - deploy      # 多環境部署
+
+# 📋 設定階段 - 驗證環境變數和配置
+validate_environment:
+  stage: setup
+  tags:
+    - analytics
+    - devops
+  variables:
+    STAGE_NAME: "setup"
+  script:
+    - echo "🔍 驗證環境變數設定"
+    - echo "應用名稱：$APP_NAME"
+    - echo "應用版本：$APP_VERSION"
+    - echo "Python 版本需求：$PYTHON_VERSION"
+    - echo "目前階段：$STAGE_NAME"
+    - echo "CI 變數："
+    - echo "  專案：$CI_PROJECT_NAME"
+    - echo "  分支：$CI_COMMIT_BRANCH"
+    - echo "  Runner：$CI_RUNNER_DESCRIPTION"
+    - echo "✅ 環境變數驗證完成"
+
+setup_cache:
+  stage: setup
+  tags:
+    - analytics
+    - devops
+  cache:
+    key: "$CI_COMMIT_REF_SLUG"
+    paths:
+      - .pip-cache/
+      - .pytest_cache/
+  script:
+    - echo "🗂️ 設定快取目錄"
+    - mkdir -p .pip-cache .pytest_cache
+    - echo "快取鍵值：$CI_COMMIT_REF_SLUG"
+    - echo "✅ 快取設定完成"
+
+# 🔨 建置階段 - 安裝依賴和載入配置
+install_with_cache:
+  stage: build
+  tags:
+    - analytics
+    - devops
+  cache:
+    key: "$CI_COMMIT_REF_SLUG"
+    paths:
+      - .pip-cache/
+    policy: pull-push
+  variables:
+    PIP_CACHE_DIR: ".pip-cache"
+  script:
+    - echo "📦 使用快取安裝依賴"
+    - python3 -m pip install --upgrade pip
+    - pip install -r stage3-variables/requirements.txt --cache-dir $PIP_CACHE_DIR
+    - echo "✅ 依賴安裝完成"
+
+build_config:
+  stage: build
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "⚙️ 建立環境配置"
+    - echo "APP_NAME=$APP_NAME" > .env.build
+    - echo "APP_VERSION=$APP_VERSION" >> .env.build
+    - echo "BUILD_TIME=$(date)" >> .env.build
+    - echo "BUILD_COMMIT=$CI_COMMIT_SHORT_SHA" >> .env.build
+    - echo "✅ 配置檔案建立完成"
+  artifacts:
+    name: "build-config-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - .env.build
+    expire_in: 1 hour
+
+# 🧪 測試階段 - 多環境測試
+test_development:
+  stage: test
+  tags:
+    - analytics
+    - devops
+  variables:
+    ENVIRONMENT: "development"
+    DEBUG: "true"
+    DATABASE_URL: "$TEST_DATABASE_URL"
+    REDIS_URL: "$TEST_REDIS_URL"
+  cache:
+    key: "$CI_COMMIT_REF_SLUG"
+    paths:
+      - .pip-cache/
+      - .pytest_cache/
+    policy: pull
+  dependencies:
+    - build_config
+  script:
+    - echo "🧪 開發環境測試"
+    - echo "環境：$ENVIRONMENT"
+    - echo "除錯模式：$DEBUG"
+    - echo "資料庫：$DATABASE_URL"
+    - source .env.build
+    - echo "應用版本：$APP_VERSION"
+    - cd stage3-variables
+    - python3 -m pytest test_config_app.py -v
+    - echo "✅ 開發環境測試完成"
+
+test_staging:
+  stage: test
+  tags:
+    - analytics
+    - devops
+  variables:
+    ENVIRONMENT: "staging"
+    DEBUG: "false"
+    # 在 GitLab Settings > CI/CD > Variables 中設定
+    DATABASE_URL: "$STAGING_DATABASE_URL"
+    API_KEY: "$STAGING_API_KEY"
+    REDIS_URL: "$STAGING_REDIS_URL"
+  dependencies:
+    - build_config
+  script:
+    - echo "🧪 測試環境測試"
+    - echo "環境：$ENVIRONMENT"
+    - echo "除錯模式：$DEBUG"
+    - echo "資料庫：$DATABASE_URL"
+    - echo "Redis：$REDIS_URL"
+    - echo "API 金鑰：${API_KEY:0:8}..." # 只顯示前8字元
+    - source .env.build
+    - cd stage3-variables
+    - python3 -c "import config_app; config_app.test_staging_config()"
+    - echo "✅ 測試環境測試完成"
+  only:
+    - main
+
+# 📦 打包階段 - 建立部署 artifacts
+create_package:
+  stage: package
+  tags:
+    - analytics
+    - devops
+  dependencies:
+    - build_config
+  script:
+    - echo "📦 建立部署套件"
+    - mkdir -p package
+    - cp stage3-variables/config_app.py package/
+    - cp stage3-variables/requirements.txt package/
+    - cp .env.build package/
+    - echo "$CI_COMMIT_SHA" > package/VERSION
+    - tar -czf app-package-$CI_COMMIT_SHORT_SHA.tar.gz package/
+    - echo "✅ 部署套件建立完成"
+  artifacts:
+    name: "app-package-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - app-package-*.tar.gz
+      - package/
+    expire_in: 1 week
+    reports:
+      dotenv: .env.build
+
+# 🚀 部署階段 - 多環境部署
+deploy_staging:
+  stage: deploy
+  tags:
+    - analytics
+    - devops
+  variables:
+    DEPLOY_ENV: "staging"
+    APP_PORT: "5001"
+  environment:
+    name: staging
+    url: http://staging.example.com
+  dependencies:
+    - create_package
+  script:
+    - echo "🚀 部署到測試環境"
+    - echo "環境：$DEPLOY_ENV"
+    - echo "連接埠：$APP_PORT"
+    - tar -xzf app-package-$CI_COMMIT_SHORT_SHA.tar.gz
+    - echo "解壓部署套件完成"
+    - echo "✅ 測試環境部署完成"
+  only:
+    - main
+
+deploy_production:
+  stage: deploy
+  tags:
+    - analytics
+    - devops
+  variables:
+    DEPLOY_ENV: "production"
+    APP_PORT: "5000"
+    ENVIRONMENT: "production"
+    DEBUG: "false"
+    # 在 GitLab Settings > CI/CD > Variables 中設定
+    DATABASE_URL: "$PRODUCTION_DATABASE_URL"
+    API_KEY: "$PRODUCTION_API_KEY"
+    REDIS_URL: "$PRODUCTION_REDIS_URL"
+  environment:
+    name: production
+    url: http://production.example.com
+  dependencies:
+    - create_package
+  script:
+    - echo "🌟 部署到生產環境"
+    - echo "環境：$DEPLOY_ENV"
+    - echo "連接埠：$APP_PORT"
+    - echo "資料庫：$DATABASE_URL"
+    - echo "Redis：$REDIS_URL"
+    - echo "API 金鑰：${API_KEY:0:8}..." # 只顯示前8字元
+    - tar -xzf app-package-$CI_COMMIT_SHORT_SHA.tar.gz
+    - echo "使用生產配置部署"
+    - echo "✅ 生產環境部署完成"
+  when: manual
+  only:
+    - main
+
+# 📝 學習重點：
+# 1. variables: 定義全域和 job 層級變數
+# 2. cache: 快取依賴和建置結果
+# 3. artifacts: 跨 job 傳遞檔案
+# 4. dependencies: 指定 artifacts 來源
+# 5. environment: 定義部署環境
+# 6. 機密變數管理（在 GitLab UI 設定）

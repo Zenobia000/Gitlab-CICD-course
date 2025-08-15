@@ -1,0 +1,72 @@
+# Stage 5 - 快取和 Artifacts 進階依賴
+
+# 核心依賴
+Flask==3.0.0
+requests==2.31.0
+
+# 建置和工具
+setuptools==69.0.0
+wheel==0.42.0
+build==1.0.3
+
+# 測試框架
+pytest==7.4.2
+pytest-cov==4.1.0
+pytest-xdist==3.5.0  # 並行測試
+
+# 程式碼品質
+flake8==6.0.0
+black==23.11.0
+isort==5.12.0
+
+# 效能和快取
+redis==5.0.1
+hiredis==2.2.3  # Redis 效能最佳化
+
+# 序列化和資料處理
+msgpack==1.0.7
+orjson==3.9.10  # 高效能 JSON
+
+# 系統監控
+psutil==5.9.6
+memory-profiler==0.61.0
+
+# 日誌和除錯
+structlog==23.2.0
+rich==13.7.0  # 美化輸出
+
+# 安全和加密
+cryptography==41.0.7
+
+# 檔案處理
+pathlib2==2.3.7
+watchdog==3.0.0  # 檔案變更監控
+
+# 並行處理
+concurrent-futures==3.1.1
+joblib==1.3.2
+
+# 壓縮和封裝
+zstandard==0.22.0
+lz4==4.3.2
+
+# 網路和 HTTP
+httpx==0.25.2
+aiohttp==3.9.1
+
+# 配置管理
+pydantic==2.5.2
+python-dotenv==1.0.0
+
+# 時間和日期
+python-dateutil==2.8.2
+pytz==2023.3
+
+# 類型檢查
+mypy==1.7.1
+types-requests==2.31.0.10
+
+# 開發工具 (僅開發環境)
+ipython==8.17.2
+jupyter==1.0.0
+

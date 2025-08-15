@@ -1,0 +1,641 @@
+# 🚀 階段七：部署策略和容器化
+# 學習目標：掌握現代化部署技術、容器編排和企業級 DevOps 實踐
+
+# 全域變數
+variables:
+  APP_NAME: "deployment-strategies-app"
+  APP_VERSION: "7.0.0"
+  # 容器配置
+  DOCKER_REGISTRY: "registry.gitlab.com"
+  IMAGE_NAME: "$DOCKER_REGISTRY/$CI_PROJECT_PATH"
+  # Kubernetes 配置
+  KUBE_NAMESPACE: "cicd-learning"
+  HELM_CHART_VERSION: "1.0.0"
+  # 部署策略配置
+  DEPLOYMENT_STRATEGY: "rolling"  # rolling, blue-green, canary
+  CANARY_PERCENTAGE: "20"
+  BLUE_GREEN_TIMEOUT: "300"
+  ROLLING_UPDATE_PERCENTAGE: "25"
+  # 監控配置
+  PROMETHEUS_ENABLED: "true"
+  GRAFANA_ENABLED: "true"
+  JAEGER_ENABLED: "true"
+
+# 執行階段
+stages:
+  - build          # 建置和容器化
+  - test           # 容器測試
+  - package        # 打包和推送
+  - deploy-dev     # 開發環境部署
+  - deploy-staging # 測試環境部署  
+  - deploy-canary  # 金絲雀部署
+  - deploy-prod    # 生產環境部署
+  - monitor        # 監控和驗證
+  - rollback       # 回滾策略
+
+# 🏗️ 建置階段 - 多架構容器建置
+build_application:
+  stage: build
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  tags:
+    - analytics
+    - devops
+  variables:
+    DOCKER_BUILDKIT: 1
+    BUILDX_EXPERIMENTAL: 1
+  before_script:
+    - echo "🏗️ 準備多架構建置環境"
+    - docker info
+    - docker buildx create --use --name mybuilder || true
+    - echo $CI_REGISTRY_PASSWORD | docker login -u $CI_REGISTRY_USER --password-stdin $CI_REGISTRY
+  script:
+    - cd stage7-deployment
+    - echo "🐳 建置多架構容器映像"
+    - |
+      # 建置基礎映像
+      docker buildx build \
+        --platform linux/amd64,linux/arm64 \
+        --target base \
+        --tag $IMAGE_NAME:base-$CI_COMMIT_SHA \
+        --tag $IMAGE_NAME:base-latest \
+        --cache-from type=registry,ref=$IMAGE_NAME:buildcache \
+        --cache-to type=registry,ref=$IMAGE_NAME:buildcache,mode=max \
+        --push \
+        .
+      
+      # 建置應用映像
+      docker buildx build \
+        --platform linux/amd64,linux/arm64 \
+        --target production \
+        --tag $IMAGE_NAME:$CI_COMMIT_SHA \
+        --tag $IMAGE_NAME:$APP_VERSION \
+        --tag $IMAGE_NAME:latest \
+        --cache-from type=registry,ref=$IMAGE_NAME:buildcache \
+        --build-arg APP_VERSION=$APP_VERSION \
+        --build-arg BUILD_DATE=$(date -u +'%Y-%m-%dT%H:%M:%SZ') \
+        --build-arg VCS_REF=$CI_COMMIT_SHA \
+        --push \
+        .
+    - echo "✅ 容器映像建置完成"
+  only:
+    - main
+    - develop
+    - /^release\/.*$/
+    - /^hotfix\/.*$/
+
+build_microservices:
+  stage: build
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  tags:
+    - analytics
+    - devops
+  parallel:
+    matrix:
+      - SERVICE: [api, frontend, worker, scheduler]
+  script:
+    - echo "🔧 建置微服務: $SERVICE"
+    - cd stage7-deployment/microservices/$SERVICE
+    - |
+      # 建置服務特定映像
+      docker build \
+        --tag $IMAGE_NAME/$SERVICE:$CI_COMMIT_SHA \
+        --tag $IMAGE_NAME/$SERVICE:latest \
+        --build-arg SERVICE_NAME=$SERVICE \
+        --build-arg APP_VERSION=$APP_VERSION \
+        .
+      
+      # 推送映像
+      docker push $IMAGE_NAME/$SERVICE:$CI_COMMIT_SHA
+      docker push $IMAGE_NAME/$SERVICE:latest
+    - echo "✅ 微服務 $SERVICE 建置完成"
+
+# 🧪 容器測試階段
+test_container_security:
+  stage: test
+  image: aquasec/trivy:latest
+  tags:
+    - analytics
+    - devops
+  dependencies:
+    - build_application
+  script:
+    - echo "🛡️ 容器安全掃描"
+    - mkdir -p reports
+    - |
+      # Trivy 容器掃描
+      trivy image \
+        --format json \
+        --output reports/trivy_container.json \
+        --severity HIGH,CRITICAL \
+        $IMAGE_NAME:$CI_COMMIT_SHA || true
+      
+      # 基礎映像掃描
+      trivy image \
+        --format json \
+        --output reports/trivy_base.json \
+        --severity HIGH,CRITICAL \
+        $IMAGE_NAME:base-$CI_COMMIT_SHA || true
+    - echo "✅ 容器安全掃描完成"
+  artifacts:
+    paths:
+      - reports/trivy_*.json
+    expire_in: 1 week
+  allow_failure: true
+
+test_container_functionality:
+  stage: test
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  tags:
+    - analytics
+    - devops
+  dependencies:
+    - build_application
+  script:
+    - echo "🧪 容器功能測試"
+    - |
+      # 啟動容器進行功能測試
+      docker run --name test_container -d \
+        -p 8080:5000 \
+        $IMAGE_NAME:$CI_COMMIT_SHA
+      
+      # 等待容器啟動
+      sleep 15
+      
+      # 健康檢查
+      docker exec test_container curl -f http://localhost:5000/health || exit 1
+      
+      # API 功能測試
+      docker exec test_container python -m pytest tests/ -v || exit 1
+      
+      # 清理
+      docker stop test_container
+      docker rm test_container
+    - echo "✅ 容器功能測試完成"
+
+# 📦 打包階段 - Helm Chart 和 Manifests
+package_helm_chart:
+  stage: package
+  image: alpine/helm:latest
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "📦 打包 Helm Chart"
+    - cd stage7-deployment/helm
+    - |
+      # 更新 Chart 版本
+      sed -i "s/version: .*/version: $HELM_CHART_VERSION/" Chart.yaml
+      sed -i "s/appVersion: .*/appVersion: $APP_VERSION/" Chart.yaml
+      
+      # 打包 Chart
+      helm package . --destination ../charts/
+      
+      # 生成 values 檔案
+      helm template deployment-app . \
+        --set image.tag=$CI_COMMIT_SHA \
+        --set deployment.strategy=$DEPLOYMENT_STRATEGY \
+        > ../manifests/deployment.yaml
+    - echo "✅ Helm Chart 打包完成"
+  artifacts:
+    paths:
+      - stage7-deployment/charts/*.tgz
+      - stage7-deployment/manifests/deployment.yaml
+    expire_in: 1 month
+
+generate_kubernetes_manifests:
+  stage: package
+  image: mikefarah/yq:latest
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "📋 生成 Kubernetes Manifests"
+    - cd stage7-deployment/k8s
+    - |
+      # 更新映像標籤
+      for file in *.yaml; do
+        yq eval ".spec.template.spec.containers[0].image = \"$IMAGE_NAME:$CI_COMMIT_SHA\"" -i $file
+      done
+      
+      # 生成環境特定配置
+      for env in development staging production; do
+        mkdir -p ../manifests/$env
+        cp *.yaml ../manifests/$env/
+        
+        # 環境特定設定
+        case $env in
+          development)
+            yq eval '.spec.replicas = 1' -i ../manifests/$env/deployment.yaml
+            ;;
+          staging)
+            yq eval '.spec.replicas = 2' -i ../manifests/$env/deployment.yaml
+            ;;
+          production)
+            yq eval '.spec.replicas = 3' -i ../manifests/$env/deployment.yaml
+            ;;
+        esac
+      done
+    - echo "✅ Kubernetes Manifests 生成完成"
+  artifacts:
+    paths:
+      - stage7-deployment/manifests/
+    expire_in: 1 month
+
+# 🚀 開發環境部署
+deploy_to_development:
+  stage: deploy-dev
+  image: bitnami/kubectl:latest
+  tags:
+    - analytics
+    - devops
+  environment:
+    name: development
+    url: https://dev.deployment-app.example.com
+    deployment_tier: development
+  dependencies:
+    - package_helm_chart
+    - generate_kubernetes_manifests
+  before_script:
+    - echo "🔧 設定 Kubernetes 連線"
+    - kubectl config use-context development || echo "Context not found"
+  script:
+    - echo "🚀 部署到開發環境"
+    - cd stage7-deployment
+    - |
+      # 建立命名空間
+      kubectl create namespace $KUBE_NAMESPACE-dev || true
+      
+      # 套用 ConfigMap 和 Secret
+      kubectl apply -f k8s/configmap.yaml -n $KUBE_NAMESPACE-dev
+      kubectl apply -f k8s/secret.yaml -n $KUBE_NAMESPACE-dev
+      
+      # 部署應用
+      kubectl apply -f manifests/development/ -n $KUBE_NAMESPACE-dev
+      
+      # 等待部署完成
+      kubectl rollout status deployment/deployment-app -n $KUBE_NAMESPACE-dev --timeout=300s
+      
+      # 驗證部署
+      kubectl get pods -n $KUBE_NAMESPACE-dev
+      kubectl get services -n $KUBE_NAMESPACE-dev
+    - echo "✅ 開發環境部署完成"
+  only:
+    - develop
+    - /^feature\/.*$/
+
+# 🧪 測試環境部署
+deploy_to_staging:
+  stage: deploy-staging
+  image: alpine/helm:latest
+  tags:
+    - analytics
+    - devops
+  environment:
+    name: staging
+    url: https://staging.deployment-app.example.com
+    deployment_tier: staging
+  dependencies:
+    - package_helm_chart
+  script:
+    - echo "🧪 部署到測試環境"
+    - cd stage7-deployment
+    - |
+      # 使用 Helm 部署
+      helm upgrade --install deployment-app-staging \
+        charts/deployment-app-*.tgz \
+        --namespace $KUBE_NAMESPACE-staging \
+        --create-namespace \
+        --set image.tag=$CI_COMMIT_SHA \
+        --set environment=staging \
+        --set replicas=2 \
+        --set ingress.enabled=true \
+        --set ingress.host=staging.deployment-app.example.com \
+        --wait --timeout=10m
+      
+      # 執行煙霧測試
+      python deployment_app.py --smoke-test --environment staging
+    - echo "✅ 測試環境部署完成"
+  only:
+    - main
+    - develop
+    - /^release\/.*$/
+
+# 🐤 金絲雀部署
+deploy_canary:
+  stage: deploy-canary
+  image: alpine/helm:latest
+  tags:
+    - analytics
+    - devops
+  environment:
+    name: production-canary
+    url: https://canary.deployment-app.example.com
+    deployment_tier: production
+  dependencies:
+    - package_helm_chart
+  script:
+    - echo "🐤 執行金絲雀部署"
+    - cd stage7-deployment
+    - |
+      # 金絲雀部署
+      helm upgrade --install deployment-app-canary \
+        charts/deployment-app-*.tgz \
+        --namespace $KUBE_NAMESPACE-prod \
+        --create-namespace \
+        --set image.tag=$CI_COMMIT_SHA \
+        --set environment=production \
+        --set deployment.strategy=canary \
+        --set canary.percentage=$CANARY_PERCENTAGE \
+        --set replicas=1 \
+        --set ingress.enabled=true \
+        --set ingress.host=canary.deployment-app.example.com \
+        --wait --timeout=10m
+      
+      # 金絲雀驗證
+      python deployment_app.py --canary-test \
+        --canary-url https://canary.deployment-app.example.com \
+        --production-url https://deployment-app.example.com \
+        --percentage $CANARY_PERCENTAGE
+    - echo "✅ 金絲雀部署完成"
+  when: manual
+  only:
+    - main
+
+# 🔵🟢 藍綠部署
+deploy_blue_green:
+  stage: deploy-prod
+  image: alpine/helm:latest
+  tags:
+    - analytics
+    - devops
+  environment:
+    name: production
+    url: https://deployment-app.example.com
+    deployment_tier: production
+  dependencies:
+    - package_helm_chart
+  script:
+    - echo "🔵🟢 執行藍綠部署"
+    - cd stage7-deployment
+    - |
+      # 確定當前版本 (藍色或綠色)
+      CURRENT_COLOR=$(kubectl get service deployment-app-live -n $KUBE_NAMESPACE-prod \
+        -o jsonpath='{.spec.selector.version}' 2>/dev/null || echo "blue")
+      
+      if [ "$CURRENT_COLOR" = "blue" ]; then
+        NEW_COLOR="green"
+      else
+        NEW_COLOR="blue"
+      fi
+      
+      echo "當前版本: $CURRENT_COLOR, 新版本: $NEW_COLOR"
+      
+      # 部署新版本
+      helm upgrade --install deployment-app-$NEW_COLOR \
+        charts/deployment-app-*.tgz \
+        --namespace $KUBE_NAMESPACE-prod \
+        --create-namespace \
+        --set image.tag=$CI_COMMIT_SHA \
+        --set environment=production \
+        --set version=$NEW_COLOR \
+        --set deployment.strategy=blue-green \
+        --set replicas=3 \
+        --wait --timeout=10m
+      
+      # 健康檢查
+      python deployment_app.py --health-check \
+        --target $NEW_COLOR \
+        --namespace $KUBE_NAMESPACE-prod
+      
+      # 切換流量 (手動確認後)
+      echo "新版本已準備就緒，等待手動確認切換流量"
+    - echo "✅ 藍綠部署 ($NEW_COLOR) 準備完成"
+  when: manual
+  only:
+    - main
+
+switch_blue_green_traffic:
+  stage: deploy-prod
+  image: bitnami/kubectl:latest
+  tags:
+    - analytics
+    - devops
+  environment:
+    name: production
+    url: https://deployment-app.example.com
+    deployment_tier: production
+  script:
+    - echo "🔄 切換藍綠部署流量"
+    - |
+      # 取得新版本顏色
+      NEW_COLOR=$(kubectl get deployment -n $KUBE_NAMESPACE-prod \
+        --sort-by=.metadata.creationTimestamp -o name | tail -1 | \
+        grep -o -E "(blue|green)")
+      
+      # 切換流量到新版本
+      kubectl patch service deployment-app-live -n $KUBE_NAMESPACE-prod \
+        -p '{"spec":{"selector":{"version":"'$NEW_COLOR'"}}}'
+      
+      echo "✅ 流量已切換到 $NEW_COLOR 版本"
+      
+      # 驗證切換
+      python deployment_app.py --verify-switch --color $NEW_COLOR
+    - echo "✅ 藍綠切換完成"
+  when: manual
+  needs:
+    - deploy_blue_green
+
+# 🔄 滾動部署
+deploy_rolling_update:
+  stage: deploy-prod
+  image: alpine/helm:latest
+  tags:
+    - analytics
+    - devops
+  environment:
+    name: production-rolling
+    url: https://deployment-app.example.com
+    deployment_tier: production
+  dependencies:
+    - package_helm_chart
+  script:
+    - echo "🔄 執行滾動更新部署"
+    - cd stage7-deployment
+    - |
+      # 滾動更新部署
+      helm upgrade --install deployment-app \
+        charts/deployment-app-*.tgz \
+        --namespace $KUBE_NAMESPACE-prod \
+        --create-namespace \
+        --set image.tag=$CI_COMMIT_SHA \
+        --set environment=production \
+        --set deployment.strategy=rolling \
+        --set rollingUpdate.maxUnavailable=$ROLLING_UPDATE_PERCENTAGE% \
+        --set rollingUpdate.maxSurge=$ROLLING_UPDATE_PERCENTAGE% \
+        --set replicas=5 \
+        --wait --timeout=15m
+      
+      # 監控滾動更新進度
+      kubectl rollout status deployment/deployment-app \
+        -n $KUBE_NAMESPACE-prod --timeout=900s
+      
+      # 驗證部署
+      python deployment_app.py --rolling-verification \
+        --namespace $KUBE_NAMESPACE-prod
+    - echo "✅ 滾動更新完成"
+  when: manual
+  only:
+    - main
+
+# 📊 監控和驗證階段
+setup_monitoring:
+  stage: monitor
+  image: alpine/helm:latest
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "📊 設定監控系統"
+    - |
+      if [ "$PROMETHEUS_ENABLED" = "true" ]; then
+        echo "🔍 安裝 Prometheus"
+        helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+        helm upgrade --install prometheus prometheus-community/kube-prometheus-stack \
+          --namespace monitoring --create-namespace \
+          --set grafana.enabled=$GRAFANA_ENABLED
+      fi
+      
+      if [ "$JAEGER_ENABLED" = "true" ]; then
+        echo "🔍 安裝 Jaeger"
+        helm repo add jaegertracing https://jaegertracing.github.io/helm-charts
+        helm upgrade --install jaeger jaegertracing/jaeger \
+          --namespace tracing --create-namespace
+      fi
+    - echo "✅ 監控系統設定完成"
+  only:
+    - main
+  when: manual
+
+health_check_production:
+  stage: monitor
+  image: python:3.11-slim
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🏥 生產環境健康檢查"
+    - cd stage7-deployment
+    - pip install requests psutil
+    - |
+      # 執行全面健康檢查
+      python deployment_app.py --comprehensive-health-check \
+        --environment production \
+        --endpoints https://deployment-app.example.com \
+        --check-dependencies \
+        --check-performance \
+        --check-security
+    - echo "✅ 健康檢查完成"
+  only:
+    - main
+
+# 🔙 回滾策略階段
+prepare_rollback:
+  stage: rollback
+  image: alpine/helm:latest
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🔙 準備回滾策略"
+    - |
+      # 記錄當前部署資訊
+      helm history deployment-app -n $KUBE_NAMESPACE-prod > rollback_history.txt
+      
+      # 建立回滾腳本
+      cat > rollback_script.sh << 'EOF'
+      #!/bin/bash
+      echo "🔙 執行緊急回滾"
+      PREVIOUS_REVISION=$(helm history deployment-app -n $KUBE_NAMESPACE-prod --max 2 -o json | jq -r '.[0].revision')
+      helm rollback deployment-app $PREVIOUS_REVISION -n $KUBE_NAMESPACE-prod
+      kubectl rollout status deployment/deployment-app -n $KUBE_NAMESPACE-prod
+      echo "✅ 回滾完成"
+      EOF
+      chmod +x rollback_script.sh
+    - echo "✅ 回滾準備完成"
+  artifacts:
+    paths:
+      - rollback_history.txt
+      - rollback_script.sh
+    expire_in: 1 week
+  only:
+    - main
+
+emergency_rollback:
+  stage: rollback
+  image: alpine/helm:latest
+  tags:
+    - analytics
+    - devops
+  environment:
+    name: production
+    url: https://deployment-app.example.com
+    deployment_tier: production
+  script:
+    - echo "🚨 執行緊急回滾"
+    - |
+      # 立即回滾到前一個版本
+      PREVIOUS_REVISION=$(helm history deployment-app -n $KUBE_NAMESPACE-prod \
+        --max 2 -o json | jq -r '.[0].revision')
+      
+      helm rollback deployment-app $PREVIOUS_REVISION -n $KUBE_NAMESPACE-prod
+      
+      # 等待回滾完成
+      kubectl rollout status deployment/deployment-app \
+        -n $KUBE_NAMESPACE-prod --timeout=300s
+      
+      # 驗證回滾
+      python deployment_app.py --verify-rollback \
+        --revision $PREVIOUS_REVISION
+    - echo "✅ 緊急回滾完成"
+  when: manual
+  only:
+    - main
+
+# 🧹 清理任務
+cleanup_old_deployments:
+  stage: rollback
+  image: alpine/helm:latest
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🧹 清理舊部署"
+    - |
+      # 保留最近3個版本
+      helm history deployment-app -n $KUBE_NAMESPACE-prod --max 100 | \
+        tail -n +4 | awk '{print $1}' | \
+        xargs -I {} helm delete --revision {} deployment-app -n $KUBE_NAMESPACE-prod || true
+      
+      # 清理未使用的容器映像
+      docker system prune -f --volumes || true
+    - echo "✅ 清理完成"
+  when: manual
+  only:
+    - main
+
+# 📝 學習重點：
+# 1. 容器化部署：多架構建置、映像最佳化
+# 2. Kubernetes 部署：Helm Charts、Manifests 管理
+# 3. 部署策略：滾動更新、藍綠部署、金絲雀發布
+# 4. 微服務架構：服務間通訊、配置管理
+# 5. 監控集成：Prometheus、Grafana、Jaeger
+# 6. 回滾策略：版本管理、緊急回滾
+# 7. 環境管理：多環境配置、流量管理
+# 8. DevOps 實踐：自動化部署、基礎設施即代碼
+

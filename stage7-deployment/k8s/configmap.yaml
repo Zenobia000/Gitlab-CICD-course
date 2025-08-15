@@ -1,0 +1,97 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: deployment-app-config
+  labels:
+    app: deployment-app
+    component: config
+data:
+  # 應用程式配置
+  app.properties: |
+    app.name=deployment-strategies-app
+    app.version=7.0.0
+    app.description=GitLab CI/CD Deployment Strategies Learning App
+    
+    # 伺服器配置
+    server.port=5000
+    server.host=0.0.0.0
+    
+    # 日誌配置
+    logging.level=INFO
+    logging.format=json
+    
+    # 功能開關
+    features.blue_green=true
+    features.canary=true
+    features.rolling=true
+    features.monitoring=true
+  
+  # Nginx 配置
+  nginx.conf: |
+    upstream deployment_app {
+        least_conn;
+        server deployment-app-blue:5000;
+        server deployment-app-green:5000;
+    }
+    
+    server {
+        listen 80;
+        server_name deployment-app.example.com;
+        
+        location / {
+            proxy_pass http://deployment_app;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+        
+        location /health {
+            access_log off;
+            proxy_pass http://deployment_app/health;
+        }
+    }
+  
+  # Prometheus 配置
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+    
+    scrape_configs:
+      - job_name: 'deployment-app'
+        static_configs:
+          - targets: ['deployment-app:5000']
+        metrics_path: /metrics
+        scrape_interval: 10s
+  
+  # 環境特定配置
+  development.env: |
+    ENVIRONMENT=development
+    DEBUG=true
+    LOG_LEVEL=DEBUG
+    REPLICAS=1
+    RESOURCES_REQUESTS_CPU=100m
+    RESOURCES_REQUESTS_MEMORY=128Mi
+    RESOURCES_LIMITS_CPU=200m
+    RESOURCES_LIMITS_MEMORY=256Mi
+  
+  staging.env: |
+    ENVIRONMENT=staging
+    DEBUG=false
+    LOG_LEVEL=INFO
+    REPLICAS=2
+    RESOURCES_REQUESTS_CPU=200m
+    RESOURCES_REQUESTS_MEMORY=256Mi
+    RESOURCES_LIMITS_CPU=500m
+    RESOURCES_LIMITS_MEMORY=512Mi
+  
+  production.env: |
+    ENVIRONMENT=production
+    DEBUG=false
+    LOG_LEVEL=WARN
+    REPLICAS=3
+    RESOURCES_REQUESTS_CPU=500m
+    RESOURCES_REQUESTS_MEMORY=512Mi
+    RESOURCES_LIMITS_CPU=1000m
+    RESOURCES_LIMITS_MEMORY=1Gi
+

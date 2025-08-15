@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cicd-learning
+  labels:
+    name: cicd-learning
+    environment: multi
+    project: deployment-strategies
+    managed-by: gitlab-ci
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cicd-learning-dev
+  labels:
+    name: cicd-learning-dev
+    environment: development
+    project: deployment-strategies
+    managed-by: gitlab-ci
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cicd-learning-staging
+  labels:
+    name: cicd-learning-staging
+    environment: staging
+    project: deployment-strategies
+    managed-by: gitlab-ci
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cicd-learning-prod
+  labels:
+    name: cicd-learning-prod
+    environment: production
+    project: deployment-strategies
+    managed-by: gitlab-ci
+

@@ -1,0 +1,28 @@
+# 🚀 Stage 8 - 真實部署環境相依套件
+
+# Web 框架
+Flask==3.0.0
+
+# WSGI Server (生產環境使用)
+gunicorn==21.2.0
+
+# HTTP 客戶端 (健康檢查使用)
+requests==2.31.0
+
+# 測試框架
+pytest==7.4.4
+pytest-cov==4.1.0
+
+# 程式碼品質
+flake8==7.0.0
+
+# 日誌處理
+python-json-logger==2.0.7
+
+# 環境變數管理
+python-dotenv==1.0.0
+
+# 時間處理
+python-dateutil==2.8.2
+
+

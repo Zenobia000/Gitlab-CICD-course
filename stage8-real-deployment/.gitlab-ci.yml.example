@@ -1,0 +1,321 @@
+# 🚀 階段八：真實世界部署流程
+# 學習目標：了解企業級 Docker 部署完整流程
+
+# 🐳 全域 Docker 配置
+image: docker:24.0.6
+services:
+  - docker:24.0.6-dind
+
+# 🔧 全域變數
+variables:
+  # Docker Registry 設定
+  DOCKER_REGISTRY: "registry.deltaos.corp"
+  DOCKER_IMAGE_NAME: "cicd-learning"
+  DOCKER_TAG: "${CI_COMMIT_SHORT_SHA}"
+  
+  # 部署目標伺服器
+  STAGING_SERVER: "staging.deltaos.corp"
+  PRODUCTION_SERVER: "production.deltaos.corp"
+  
+  # SSH 設定
+  DEPLOY_USER: "deployer"
+  SSH_PORT: "22"
+  
+  # Docker 設定
+  DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: "/certs"
+
+# 🎯 階段定義
+stages:
+  - test           # 測試階段
+  - build          # 建置 Docker Image
+  - registry       # 推送到 Registry
+  - deploy         # 部署到伺服器
+
+# ===== 🧪 測試階段 =====
+test_application:
+  stage: test
+  image: python:3.11-slim
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - pip install -r requirements.txt
+  script:
+    - echo "🧪 執行所有測試..."
+    - python -m pytest tests/ -v --cov=app
+    - echo "✅ 測試完成"
+  coverage: '/TOTAL.*\s+(\d+%)$/'
+  artifacts:
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+
+# ===== 🏗️ 建置 Docker Image =====
+build_docker_image:
+  stage: build
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - echo "🔐 登入 Docker Registry..."
+    - echo $CI_REGISTRY_PASSWORD | docker login -u $CI_REGISTRY_USER --password-stdin $CI_REGISTRY
+  script:
+    - echo "🏗️ 建置 Docker Image..."
+    
+    # 建置 Image
+    - docker build -t $DOCKER_IMAGE_NAME:$DOCKER_TAG .
+    - docker build -t $DOCKER_IMAGE_NAME:latest .
+    
+    # 標記 Image
+    - docker tag $DOCKER_IMAGE_NAME:$DOCKER_TAG $CI_REGISTRY_IMAGE:$DOCKER_TAG
+    - docker tag $DOCKER_IMAGE_NAME:latest $CI_REGISTRY_IMAGE:latest
+    
+    - echo "✅ Docker Image 建置完成"
+    - echo "📦 Image: $CI_REGISTRY_IMAGE:$DOCKER_TAG"
+  dependencies:
+    - test_application
+  only:
+    - main
+    - develop
+
+# ===== 📦 推送到 Registry =====
+push_to_registry:
+  stage: registry
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - echo $CI_REGISTRY_PASSWORD | docker login -u $CI_REGISTRY_USER --password-stdin $CI_REGISTRY
+  script:
+    - echo "📦 推送 Docker Image 到 Registry..."
+    
+    # 推送 Image
+    - docker push $CI_REGISTRY_IMAGE:$DOCKER_TAG
+    - docker push $CI_REGISTRY_IMAGE:latest
+    
+    - echo "✅ Docker Image 推送完成"
+    - echo "🔗 Registry URL: $CI_REGISTRY_IMAGE"
+  dependencies:
+    - build_docker_image
+  only:
+    - main
+    - develop
+
+# ===== 🚀 部署到測試環境 =====
+deploy_staging:
+  stage: deploy
+  image: alpine:latest
+  tags:
+    - analytics
+    - devops
+  before_script:
+    # 安裝 SSH 和 Docker 客戶端工具
+    - apk add --no-cache openssh-client docker-cli curl
+    
+    # 設定 SSH Key
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - ssh-keyscan -H $STAGING_SERVER >> ~/.ssh/known_hosts
+    
+  script:
+    - echo "🚀 部署到測試環境 ($STAGING_SERVER)..."
+    
+    # 連線到遠端伺服器執行部署
+    - |
+      ssh $DEPLOY_USER@$STAGING_SERVER << 'EOF'
+        # 登入 Registry
+        echo $CI_REGISTRY_PASSWORD | docker login -u $CI_REGISTRY_USER --password-stdin $CI_REGISTRY
+        
+        # 拉取最新 Image
+        docker pull $CI_REGISTRY_IMAGE:$DOCKER_TAG
+        
+        # 停止並移除舊 Container
+        docker stop cicd-learning-staging || true
+        docker rm cicd-learning-staging || true
+        
+        # 啟動新 Container
+        docker run -d \
+          --name cicd-learning-staging \
+          --restart unless-stopped \
+          -p 8080:5000 \
+          -e ENVIRONMENT=staging \
+          -e DATABASE_URL=$STAGING_DB_URL \
+          $CI_REGISTRY_IMAGE:$DOCKER_TAG
+        
+        # 健康檢查
+        sleep 10
+        if curl -f http://localhost:8080/health; then
+          echo "✅ 健康檢查通過"
+        else
+          echo "❌ 健康檢查失敗"
+          exit 1
+        fi
+      EOF
+    
+    - echo "✅ 測試環境部署完成"
+    
+  environment:
+    name: staging
+    url: https://staging-cicd-learning.deltaos.corp
+    deployment_tier: staging
+  dependencies:
+    - push_to_registry
+  only:
+    - main
+    - develop
+
+# ===== 🌟 部署到生產環境 =====
+deploy_production:
+  stage: deploy
+  image: alpine:latest
+  tags:
+    - analytics
+    - devops
+  before_script:
+    # 安裝 SSH 和 Docker 客戶端工具
+    - apk add --no-cache openssh-client docker-cli curl
+    
+    # 設定 SSH Key
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - ssh-keyscan -H $PRODUCTION_SERVER >> ~/.ssh/known_hosts
+    
+  script:
+    - echo "🌟 部署到生產環境 ($PRODUCTION_SERVER)..."
+    
+    # 連線到遠端伺服器執行部署
+    - |
+      ssh $DEPLOY_USER@$PRODUCTION_SERVER << 'EOF'
+        # 登入 Registry
+        echo $CI_REGISTRY_PASSWORD | docker login -u $CI_REGISTRY_USER --password-stdin $CI_REGISTRY
+        
+        # 拉取指定版本 Image
+        docker pull $CI_REGISTRY_IMAGE:$DOCKER_TAG
+        
+        # 滾動更新 (零停機部署)
+        
+        # 1. 啟動新 Container (不同 port)
+        docker run -d \
+          --name cicd-learning-prod-new \
+          --restart unless-stopped \
+          -p 8081:5000 \
+          -e ENVIRONMENT=production \
+          -e DATABASE_URL=$PRODUCTION_DB_URL \
+          $CI_REGISTRY_IMAGE:$DOCKER_TAG
+        
+        # 2. 健康檢查新 Container
+        sleep 15
+        if curl -f http://localhost:8081/health; then
+          echo "✅ 新版本健康檢查通過"
+          
+          # 3. 切換流量 (更新 Nginx 設定)
+          sudo sed -i 's/8080/8081/g' /etc/nginx/sites-enabled/cicd-learning
+          sudo nginx -s reload
+          
+          # 4. 停止舊 Container
+          sleep 5
+          docker stop cicd-learning-prod || true
+          docker rm cicd-learning-prod || true
+          
+          # 5. 重新命名新 Container
+          docker rename cicd-learning-prod-new cicd-learning-prod
+          docker update --restart unless-stopped cicd-learning-prod
+          
+          # 6. 更新 port mapping
+          docker stop cicd-learning-prod
+          docker rm cicd-learning-prod
+          docker run -d \
+            --name cicd-learning-prod \
+            --restart unless-stopped \
+            -p 8080:5000 \
+            -e ENVIRONMENT=production \
+            -e DATABASE_URL=$PRODUCTION_DB_URL \
+            $CI_REGISTRY_IMAGE:$DOCKER_TAG
+            
+          # 7. 最終健康檢查
+          sleep 10
+          if curl -f http://localhost:8080/health; then
+            echo "🎉 生產環境部署成功！"
+          else
+            echo "❌ 最終健康檢查失敗"
+            exit 1
+          fi
+        else
+          echo "❌ 新版本健康檢查失敗，回滾部署"
+          docker stop cicd-learning-prod-new || true
+          docker rm cicd-learning-prod-new || true
+          exit 1
+        fi
+      EOF
+    
+    - echo "✅ 生產環境部署完成"
+    
+  environment:
+    name: production
+    url: https://cicd-learning.deltaos.corp
+    deployment_tier: production
+  dependencies:
+    - push_to_registry
+    - deploy_staging  # 確保測試環境部署成功
+  when: manual       # 手動觸發生產部署
+  only:
+    - main           # 只允許從 main 分支部署到生產環境
+
+# ===== 🔄 回滾作業 =====
+rollback_production:
+  stage: deploy
+  image: alpine:latest
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - apk add --no-cache openssh-client docker-cli
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - ssh-keyscan -H $PRODUCTION_SERVER >> ~/.ssh/known_hosts
+  script:
+    - echo "🔄 執行生產環境回滾..."
+    - |
+      ssh $DEPLOY_USER@$PRODUCTION_SERVER << 'EOF'
+        # 回滾到 latest tag (上一個穩定版本)
+        docker pull $CI_REGISTRY_IMAGE:latest
+        
+        docker stop cicd-learning-prod
+        docker rm cicd-learning-prod
+        
+        docker run -d \
+          --name cicd-learning-prod \
+          --restart unless-stopped \
+          -p 8080:5000 \
+          -e ENVIRONMENT=production \
+          -e DATABASE_URL=$PRODUCTION_DB_URL \
+          $CI_REGISTRY_IMAGE:latest
+        
+        echo "✅ 回滾完成"
+      EOF
+  environment:
+    name: production
+    url: https://cicd-learning.deltaos.corp
+    action: stop
+  when: manual
+  only:
+    - main
+
+# 📝 學習重點：
+# 1. 完整的 Docker 建置和部署流程
+# 2. Registry 的使用和 Image 版本管理
+# 3. SSH 遠端部署到實體伺服器
+# 4. 零停機部署 (滾動更新)
+# 5. 健康檢查和自動回滾
+# 6. 生產環境的安全控制 (手動觸發)
+# 7. 環境變數和配置管理
+
+

@@ -1,0 +1,18 @@
+# 基礎依賴
+pytest==7.4.2
+pytest-cov==4.1.0
+
+# 配置管理
+python-dotenv==1.0.0
+
+# 資料處理
+requests==2.31.0
+
+# 程式碼品質
+flake8==6.0.0
+black==23.7.0
+
+# 安全檢查
+bandit==1.7.5
+
+

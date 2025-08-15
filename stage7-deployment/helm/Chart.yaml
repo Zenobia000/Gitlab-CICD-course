@@ -1,0 +1,44 @@
+apiVersion: v2
+name: deployment-app
+description: A Helm chart for deployment strategies learning application
+type: application
+version: 1.0.0
+appVersion: "7.0.0"
+
+keywords:
+  - deployment
+  - cicd
+  - kubernetes
+  - gitlab
+  - learning
+
+home: https://gitlab.com/your-group/cicd-allyouneed
+sources:
+  - https://gitlab.com/your-group/cicd-allyouneed
+
+maintainers:
+  - name: CI/CD Learning Team
+    email: cicd-learning@example.com
+
+annotations:
+  category: Education
+  licenses: MIT
+
+dependencies:
+  - name: redis
+    version: "17.11.3"
+    repository: "https://charts.bitnami.com/bitnami"
+    condition: redis.enabled
+  - name: postgresql
+    version: "12.6.6"
+    repository: "https://charts.bitnami.com/bitnami"
+    condition: postgresql.enabled
+  - name: prometheus
+    version: "23.1.0"
+    repository: "https://prometheus-community.github.io/helm-charts"
+    condition: monitoring.prometheus.enabled
+  - name: grafana
+    version: "6.58.7"
+    repository: "https://grafana.github.io/helm-charts"
+    condition: monitoring.grafana.enabled
+

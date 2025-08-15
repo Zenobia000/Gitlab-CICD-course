@@ -1,0 +1,113 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: deployment-app-ingress
+  labels:
+    app: deployment-app
+    component: ingress
+  annotations:
+    kubernetes.io/ingress.class: "nginx"
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTP"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-body-size: "1m"
+    # Rate limiting
+    nginx.ingress.kubernetes.io/rate-limit: "100"
+    nginx.ingress.kubernetes.io/rate-limit-window: "1m"
+    # Health checks
+    nginx.ingress.kubernetes.io/upstream-vhost: "deployment-app.example.com"
+spec:
+  tls:
+  - hosts:
+    - deployment-app.example.com
+    - dev.deployment-app.example.com
+    - staging.deployment-app.example.com
+    - canary.deployment-app.example.com
+    secretName: deployment-app-tls
+  rules:
+  # 生產環境
+  - host: deployment-app.example.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: deployment-app-live
+            port:
+              number: 80
+  
+  # 開發環境
+  - host: dev.deployment-app.example.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: deployment-app
+            port:
+              number: 80
+  
+  # 測試環境
+  - host: staging.deployment-app.example.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: deployment-app
+            port:
+              number: 80
+  
+  # 金絲雀環境
+  - host: canary.deployment-app.example.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: deployment-app-canary
+            port:
+              number: 80
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: deployment-app-canary-ingress
+  labels:
+    app: deployment-app
+    component: ingress
+    purpose: canary
+  annotations:
+    kubernetes.io/ingress.class: "nginx"
+    # 金絲雀部署配置
+    nginx.ingress.kubernetes.io/canary: "true"
+    nginx.ingress.kubernetes.io/canary-weight: "20"  # 20% 流量到金絲雀
+    nginx.ingress.kubernetes.io/canary-by-header: "canary"
+    nginx.ingress.kubernetes.io/canary-by-header-value: "true"
+    nginx.ingress.kubernetes.io/canary-by-cookie: "canary"
+spec:
+  tls:
+  - hosts:
+    - deployment-app.example.com
+    secretName: deployment-app-tls
+  rules:
+  - host: deployment-app.example.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: deployment-app-canary
+            port:
+              number: 80
+

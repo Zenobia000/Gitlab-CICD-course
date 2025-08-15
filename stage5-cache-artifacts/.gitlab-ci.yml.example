@@ -1,0 +1,517 @@
+# 🎯 階段五：快取和 Artifacts 進階
+# 學習目標：掌握大型專案的效能優化、分散式快取和建置產出物管理
+
+# 全域變數
+variables:
+  APP_NAME: "large-build-app"
+  APP_VERSION: "5.0.0"
+  # 快取配置
+  CACHE_VERSION: "v1"
+  PIP_CACHE_DIR: ".cache/pip"
+  NPM_CACHE_DIR: ".cache/npm"
+  DOCKER_CACHE_DIR: ".cache/docker"
+  # 建置配置
+  BUILD_OPTIMIZATION: "true"
+  ENABLE_PARALLEL_BUILD: "true"
+  MAX_PARALLEL_JOBS: "4"
+
+# 執行階段
+stages:
+  - setup         # 設定和快取準備
+  - dependencies  # 依賴安裝和快取
+  - build         # 並行建置
+  - test          # 測試和覆蓋率
+  - package       # 打包和版本管理
+  - optimize      # 最佳化和壓縮
+  - archive       # 歸檔和分發
+  - deploy        # 部署和發布
+
+# 🗂️ 設定階段 - 快取策略初始化
+cache_setup:
+  stage: setup
+  tags:
+    - analytics
+    - devops
+  cache:
+    key: "global-cache-$CACHE_VERSION"
+    paths:
+      - .cache/
+    policy: pull-push
+  script:
+    - echo "🗂️ 初始化快取策略"
+    - mkdir -p .cache/pip .cache/npm .cache/docker .cache/build
+    - echo "快取版本：$CACHE_VERSION"
+    - echo "快取目錄結構："
+    - find .cache -type d | head -20
+    - echo "✅ 快取設定完成"
+  artifacts:
+    name: "cache-setup-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - .cache/
+    expire_in: 1 day
+
+environment_matrix:
+  stage: setup
+  tags:
+    - analytics
+    - devops
+  parallel:
+    matrix:
+      - ENVIRONMENT: [development, staging, production]
+        ARCH: [x86_64, arm64]
+  script:
+    - echo "🏗️ 環境矩陣設定"
+    - echo "環境：$ENVIRONMENT"
+    - echo "架構：$ARCH"
+    - echo "建立環境特定快取鍵：$ENVIRONMENT-$ARCH-$CACHE_VERSION"
+    - mkdir -p ".cache/$ENVIRONMENT-$ARCH"
+    - echo "$CI_COMMIT_SHA" > ".cache/$ENVIRONMENT-$ARCH/build_info.txt"
+  artifacts:
+    name: "env-matrix-$ENVIRONMENT-$ARCH-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - .cache/$ENVIRONMENT-$ARCH/
+    expire_in: 6 hours
+
+# 📦 依賴階段 - 多層次快取策略
+python_dependencies:
+  stage: dependencies
+  tags:
+    - analytics
+    - devops
+  cache:
+    - key: "python-deps-$CACHE_VERSION"
+      paths:
+        - $PIP_CACHE_DIR
+        - venv/
+      policy: pull-push
+    - key: "python-wheels-$CACHE_VERSION"
+      paths:
+        - .cache/wheels/
+      policy: pull-push
+  before_script:
+    - echo "📦 Python 依賴管理"
+    - python3 -m venv venv || echo "Virtual environment exists"
+    - source venv/bin/activate || echo "Activation not needed"
+  script:
+    - echo "安裝和快取 Python 依賴"
+    - pip install --upgrade pip
+    - pip wheel -r stage5-cache-artifacts/requirements.txt --wheel-dir .cache/wheels/
+    - pip install --find-links .cache/wheels/ -r stage5-cache-artifacts/requirements.txt --cache-dir $PIP_CACHE_DIR
+    - pip freeze > installed_packages.txt
+    - echo "✅ Python 依賴安裝完成"
+  artifacts:
+    name: "python-deps-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - venv/
+      - installed_packages.txt
+      - .cache/wheels/
+    expire_in: 2 hours
+    reports:
+      dotenv: installed_packages.txt
+
+node_dependencies:
+  stage: dependencies
+  tags:
+    - analytics
+    - devops
+  image: node:18-alpine
+  cache:
+    - key: "node-modules-$CACHE_VERSION"
+      paths:
+        - node_modules/
+        - $NPM_CACHE_DIR
+      policy: pull-push
+    - key: "node-global-$CACHE_VERSION"
+      paths:
+        - /usr/local/lib/node_modules/
+      policy: pull
+  script:
+    - echo "📦 Node.js 依賴管理"
+    - npm config set cache $NPM_CACHE_DIR
+    - npm ci --cache $NPM_CACHE_DIR
+    - npm list --depth=0 > node_packages.txt
+    - echo "✅ Node.js 依賴安裝完成"
+  artifacts:
+    name: "node-deps-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - node_modules/
+      - node_packages.txt
+    expire_in: 2 hours
+  only:
+    - main
+    - develop
+    - /^feature\/.*$/
+
+# 🔨 建置階段 - 並行建置和增量建置
+parallel_build:
+  stage: build
+  tags:
+    - analytics
+    - devops
+  parallel: 4
+  cache:
+    - key: "build-cache-$CACHE_VERSION-$CI_NODE_INDEX"
+      paths:
+        - .cache/build/
+      policy: pull-push
+  dependencies:
+    - python_dependencies
+    - cache_setup
+  script:
+    - echo "🔨 並行建置 - 節點 $CI_NODE_INDEX/$CI_NODE_TOTAL"
+    - source venv/bin/activate
+    - cd stage5-cache-artifacts
+    - |
+      case $CI_NODE_INDEX in
+        1)
+          echo "建置核心模組"
+          python build_app.py --module core --parallel-id $CI_NODE_INDEX
+          ;;
+        2)
+          echo "建置 API 模組"
+          python build_app.py --module api --parallel-id $CI_NODE_INDEX
+          ;;
+        3)
+          echo "建置前端資源"
+          python build_app.py --module frontend --parallel-id $CI_NODE_INDEX
+          ;;
+        4)
+          echo "建置文檔和靜態檔案"
+          python build_app.py --module docs --parallel-id $CI_NODE_INDEX
+          ;;
+      esac
+    - echo "✅ 並行建置節點 $CI_NODE_INDEX 完成"
+  artifacts:
+    name: "build-$CI_NODE_INDEX-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage5-cache-artifacts/build/
+      - stage5-cache-artifacts/dist/
+    expire_in: 1 hour
+
+incremental_build:
+  stage: build
+  tags:
+    - analytics
+    - devops
+  cache:
+    key: "incremental-$CACHE_VERSION-$CI_COMMIT_REF_SLUG"
+    paths:
+      - .cache/incremental/
+      - .cache/checksums/
+    policy: pull-push
+  dependencies:
+    - python_dependencies
+  script:
+    - echo "🔄 增量建置檢查"
+    - source venv/bin/activate
+    - cd stage5-cache-artifacts
+    - |
+      # 檢查檔案變更
+      find . -name "*.py" -exec md5sum {} \; > current_checksums.txt
+      if [ -f ".cache/checksums/previous_checksums.txt" ]; then
+        if diff -q current_checksums.txt .cache/checksums/previous_checksums.txt > /dev/null; then
+          echo "🚀 沒有變更，使用快取建置"
+          cp -r .cache/incremental/* build/ 2>/dev/null || echo "初次建置"
+        else
+          echo "🔧 檔案有變更，執行增量建置"
+          python build_app.py --incremental --cache-dir .cache/incremental
+        fi
+      else
+        echo "🏗️ 首次建置，建立基準"
+        python build_app.py --full --cache-dir .cache/incremental
+      fi
+    - mkdir -p .cache/checksums
+    - cp current_checksums.txt .cache/checksums/previous_checksums.txt
+    - echo "✅ 增量建置完成"
+  artifacts:
+    name: "incremental-build-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage5-cache-artifacts/build/
+    expire_in: 1 hour
+
+# 🐳 Docker 建置 - 多階段快取
+docker_build:
+  stage: build
+  tags:
+    - analytics
+    - devops
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  cache:
+    key: "docker-cache-$CACHE_VERSION"
+    paths:
+      - $DOCKER_CACHE_DIR
+    policy: pull-push
+  dependencies:
+    - python_dependencies
+  before_script:
+    - echo "🐳 Docker 建置環境準備"
+    - docker info
+    - mkdir -p $DOCKER_CACHE_DIR
+  script:
+    - echo "🏗️ 多階段 Docker 建置"
+    - cd stage5-cache-artifacts
+    - |
+      # 使用 BuildKit 和快取
+      export DOCKER_BUILDKIT=1
+      export BUILDX_EXPERIMENTAL=1
+      
+      # 建置基底鏡像 (快取層)
+      docker build \
+        --target base \
+        --cache-from $DOCKER_CACHE_DIR/base-cache \
+        --tag build-app:base-$CI_COMMIT_SHORT_SHA \
+        --build-arg BUILDKIT_INLINE_CACHE=1 \
+        .
+      
+      # 建置應用鏡像
+      docker build \
+        --target production \
+        --cache-from build-app:base-$CI_COMMIT_SHORT_SHA \
+        --cache-from $DOCKER_CACHE_DIR/app-cache \
+        --tag build-app:$CI_COMMIT_SHORT_SHA \
+        --build-arg BUILDKIT_INLINE_CACHE=1 \
+        .
+      
+      # 儲存快取
+      docker save build-app:base-$CI_COMMIT_SHORT_SHA > $DOCKER_CACHE_DIR/base-cache
+      docker save build-app:$CI_COMMIT_SHORT_SHA > $DOCKER_CACHE_DIR/app-cache
+    - echo "📊 鏡像資訊："
+    - docker images | grep build-app
+    - echo "✅ Docker 建置完成"
+  artifacts:
+    name: "docker-images-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - $DOCKER_CACHE_DIR/
+    expire_in: 2 hours
+
+# 🧪 測試階段 - 測試覆蓋率和報告
+test_with_coverage:
+  stage: test
+  tags:
+    - analytics
+    - devops
+  cache:
+    key: "test-cache-$CACHE_VERSION"
+    paths:
+      - .cache/pytest/
+      - .cache/coverage/
+    policy: pull-push
+  dependencies:
+    - python_dependencies
+    - parallel_build
+  script:
+    - echo "🧪 執行測試並生成覆蓋率報告"
+    - source venv/bin/activate
+    - cd stage5-cache-artifacts
+    - mkdir -p .cache/pytest .cache/coverage
+    - |
+      # 執行測試套件
+      python -m pytest \
+        --cache-dir=.cache/pytest \
+        --cov=. \
+        --cov-report=html:.cache/coverage/html \
+        --cov-report=xml:.cache/coverage/coverage.xml \
+        --cov-report=term \
+        --junit-xml=test_results.xml \
+        test_build_app.py -v
+    - echo "✅ 測試完成"
+  artifacts:
+    name: "test-results-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - stage5-cache-artifacts/.cache/coverage/
+      - stage5-cache-artifacts/test_results.xml
+    expire_in: 1 week
+    reports:
+      junit: stage5-cache-artifacts/test_results.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: stage5-cache-artifacts/.cache/coverage/coverage.xml
+
+# 📦 打包階段 - 版本化 Artifacts
+create_release_package:
+  stage: package
+  tags:
+    - analytics
+    - devops
+  dependencies:
+    - parallel_build
+    - incremental_build
+    - docker_build
+  script:
+    - echo "📦 建立發布套件"
+    - mkdir -p release_package
+    - cd stage5-cache-artifacts
+    - |
+      # 合併並行建置結果
+      mkdir -p combined_build
+      find build/ -type f -name "*.py" -exec cp {} combined_build/ \; 2>/dev/null || true
+      find dist/ -type f -exec cp {} combined_build/ \; 2>/dev/null || true
+      
+      # 建立版本資訊
+      cat > combined_build/version_info.json << EOF
+      {
+        "version": "$APP_VERSION",
+        "commit": "$CI_COMMIT_SHA",
+        "branch": "$CI_COMMIT_BRANCH",
+        "build_time": "$(date -Iseconds)",
+        "pipeline_id": "$CI_PIPELINE_ID",
+        "build_type": "optimized"
+      }
+      EOF
+      
+      # 打包不同格式
+      tar -czf ../release_package/${APP_NAME}-${APP_VERSION}-${CI_COMMIT_SHORT_SHA}.tar.gz combined_build/
+      zip -r ../release_package/${APP_NAME}-${APP_VERSION}-${CI_COMMIT_SHORT_SHA}.zip combined_build/
+      
+      # 生成校驗和
+      cd ../release_package
+      sha256sum *.tar.gz *.zip > checksums.sha256
+    - echo "📊 套件資訊："
+    - ls -lh release_package/
+    - echo "✅ 發布套件建立完成"
+  artifacts:
+    name: "release-$APP_VERSION-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - release_package/
+    expire_in: 1 month
+
+# 🎯 最佳化階段 - 檔案壓縮和最佳化
+optimize_artifacts:
+  stage: optimize
+  tags:
+    - analytics
+    - devops
+  dependencies:
+    - create_release_package
+  script:
+    - echo "🎯 最佳化 Artifacts"
+    - cd release_package
+    - |
+      # 檔案大小分析
+      echo "📊 原始檔案大小："
+      du -sh *
+      
+      # 進階壓縮
+      for file in *.tar.gz; do
+        if [ -f "$file" ]; then
+          echo "🗜️ 最佳化壓縮：$file"
+          gunzip "$file"
+          base_name=$(basename "$file" .tar.gz)
+          xz -9 "${base_name}.tar"
+          mv "${base_name}.tar.xz" "${base_name}-optimized.tar.xz"
+        fi
+      done
+      
+      # 重新生成校驗和
+      sha256sum *-optimized.* > checksums-optimized.sha256
+      
+      echo "📊 最佳化後檔案大小："
+      du -sh *
+    - echo "✅ Artifacts 最佳化完成"
+  artifacts:
+    name: "optimized-$APP_VERSION-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - release_package/*-optimized.*
+      - release_package/checksums-optimized.sha256
+    expire_in: 3 months
+
+# 📚 歸檔階段 - 長期保存和索引
+archive_artifacts:
+  stage: archive
+  tags:
+    - analytics
+    - devops
+  dependencies:
+    - optimize_artifacts
+    - test_with_coverage
+  script:
+    - echo "📚 建立歸檔索引"
+    - mkdir -p archive
+    - |
+      # 建立歸檔清單
+      cat > archive/archive_index.json << EOF
+      {
+        "archive_date": "$(date -Iseconds)",
+        "project": "$CI_PROJECT_NAME",
+        "version": "$APP_VERSION",
+        "commit": "$CI_COMMIT_SHA",
+        "branch": "$CI_COMMIT_BRANCH",
+        "pipeline_id": "$CI_PIPELINE_ID",
+        "artifacts": {
+          "release_packages": $(find release_package/ -name "*-optimized.*" | wc -l),
+          "test_coverage": "$(find stage5-cache-artifacts/.cache/coverage/ -name "*.xml" | wc -l)",
+          "total_size_mb": $(du -sm release_package/ | cut -f1)
+        }
+      }
+      EOF
+      
+      # 複製重要檔案到歸檔
+      cp -r release_package/* archive/ 2>/dev/null || true
+      cp stage5-cache-artifacts/.cache/coverage/coverage.xml archive/ 2>/dev/null || true
+    - echo "📋 歸檔內容："
+    - cat archive/archive_index.json
+    - echo "✅ 歸檔建立完成"
+  artifacts:
+    name: "archive-$APP_VERSION-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - archive/
+    expire_in: 1 year
+  only:
+    - main
+    - /^release\/.*$/
+
+# 🚀 部署階段 - 快取感知部署
+deploy_with_cache_warming:
+  stage: deploy
+  tags:
+    - analytics
+    - devops
+  cache:
+    key: "deploy-cache-$CACHE_VERSION"
+    paths:
+      - .cache/deploy/
+    policy: pull-push
+  dependencies:
+    - create_release_package
+  environment:
+    name: production
+    url: https://production.example.com
+  script:
+    - echo "🚀 快取感知部署"
+    - mkdir -p .cache/deploy
+    - |
+      # 檢查部署快取
+      if [ -f ".cache/deploy/last_deployed_version.txt" ]; then
+        last_version=$(cat .cache/deploy/last_deployed_version.txt)
+        if [ "$last_version" = "$CI_COMMIT_SHA" ]; then
+          echo "🎯 版本未變更，跳過部署"
+          exit 0
+        fi
+      fi
+      
+      echo "🔄 執行部署"
+      cd stage5-cache-artifacts
+      python build_app.py --deploy --version $APP_VERSION
+      
+      # 預熱應用快取
+      echo "🔥 預熱應用快取"
+      python build_app.py --warm-cache
+      
+      # 記錄部署版本
+      echo "$CI_COMMIT_SHA" > ../.cache/deploy/last_deployed_version.txt
+    - echo "✅ 部署完成"
+  only:
+    - main
+  when: manual
+
+# 📝 學習重點：
+# 1. 多層次快取策略：全域、依賴、建置、Docker
+# 2. 並行建置：parallel matrix 和 node index
+# 3. 增量建置：檔案變更檢測和快取重用
+# 4. Docker 快取：BuildKit 和多階段建置
+# 5. Artifacts 管理：版本化、最佳化、歸檔
+# 6. 快取鍵值設計：版本、分支、架構特定
+# 7. 效能最佳化：壓縮、索引、預熱
+

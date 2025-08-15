@@ -1,0 +1,349 @@
+# 🎯 階段四：條件執行和分支策略
+# 學習目標：掌握複雜的條件執行、分支策略和智能觸發機制
+
+# 全域變數
+variables:
+  APP_NAME: "feature-branch-app"
+  APP_VERSION: "4.0.0"
+  # 功能開關變數
+  ENABLE_EXPERIMENTAL_FEATURES: "false"
+  ENABLE_PERFORMANCE_TESTS: "false"
+
+# 執行階段
+stages:
+  - validate       # 驗證和預檢
+  - build         # 建置階段
+  - test          # 測試階段  
+  - security      # 安全檢查
+  - deploy        # 部署階段
+  - cleanup       # 清理階段
+
+# 🔍 驗證階段 - 分支和合併請求驗證
+branch_validation:
+  stage: validate
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🔍 分支驗證和資訊收集"
+    - echo "當前分支：$CI_COMMIT_BRANCH"
+    - echo "提交訊息：$CI_COMMIT_TITLE"
+    - echo "提交者：$CI_COMMIT_AUTHOR"
+    - echo "是否為合併請求：$CI_MERGE_REQUEST_ID"
+    - echo "目標分支：$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - echo "Pipeline 來源：$CI_PIPELINE_SOURCE"
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "main" ]; then
+        echo "✅ 主分支：執行完整流程"
+      elif [ "$CI_COMMIT_BRANCH" = "develop" ]; then
+        echo "🔧 開發分支：執行開發測試"
+      elif [[ "$CI_COMMIT_BRANCH" == feature/* ]]; then
+        echo "🌟 功能分支：執行功能測試"
+      elif [[ "$CI_COMMIT_BRANCH" == hotfix/* ]]; then
+        echo "🚨 修復分支：執行緊急修復流程"
+      else
+        echo "📋 其他分支：執行基本檢查"
+      fi
+
+merge_request_info:
+  stage: validate
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "📋 合併請求資訊收集"
+    - echo "MR ID：$CI_MERGE_REQUEST_IID"
+    - echo "MR 標題：$CI_MERGE_REQUEST_TITLE"
+    - echo "來源分支：$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"
+    - echo "目標分支：$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - echo "專案 URL：$CI_MERGE_REQUEST_PROJECT_URL"
+    - |
+      if [ -n "$CI_MERGE_REQUEST_LABELS" ]; then
+        echo "MR 標籤：$CI_MERGE_REQUEST_LABELS"
+      else
+        echo "無 MR 標籤"
+      fi
+  only:
+    - merge_requests
+
+# 🔨 建置階段 - 條件建置策略
+build_main:
+  stage: build
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🏗️ 主分支建置（生產模式）"
+    - cd stage4-conditions
+    - python3 -m pip install -r requirements.txt
+    - python3 feature_app.py --mode production --validate
+    - echo "✅ 生產建置完成"
+  only:
+    - main
+
+build_develop:
+  stage: build
+  tags:
+    - analytics
+    - devops
+  variables:
+    ENABLE_EXPERIMENTAL_FEATURES: "true"
+  script:
+    - echo "🔧 開發分支建置（開發模式）"
+    - cd stage4-conditions
+    - python3 -m pip install -r requirements.txt
+    - python3 feature_app.py --mode development --validate
+    - echo "實驗功能已啟用：$ENABLE_EXPERIMENTAL_FEATURES"
+    - echo "✅ 開發建置完成"
+  only:
+    - develop
+
+build_feature:
+  stage: build
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🌟 功能分支建置（功能模式）"
+    - cd stage4-conditions
+    - python3 -m pip install -r requirements.txt
+    - FEATURE_NAME=$(echo $CI_COMMIT_BRANCH | cut -d'/' -f2)
+    - echo "功能名稱：$FEATURE_NAME"
+    - python3 feature_app.py --mode feature --feature-name "$FEATURE_NAME" --validate
+    - echo "✅ 功能建置完成"
+  only:
+    - /^feature\/.*$/
+
+build_hotfix:
+  stage: build
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🚨 修復分支建置（緊急模式）"
+    - cd stage4-conditions
+    - python3 -m pip install -r requirements.txt
+    - python3 feature_app.py --mode hotfix --validate
+    - echo "✅ 緊急修復建置完成"
+  only:
+    - /^hotfix\/.*$/
+
+# 🧪 測試階段 - 分層測試策略
+basic_tests:
+  stage: test
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🧪 基本測試（所有分支）"
+    - cd stage4-conditions
+    - python3 -m pytest test_feature_app.py::TestBasicFeatures -v
+    - echo "✅ 基本測試完成"
+  except:
+    - schedules  # 排除定時執行
+
+feature_tests:
+  stage: test
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🌟 功能測試（功能和開發分支）"
+    - cd stage4-conditions
+    - python3 -m pytest test_feature_app.py::TestFeatureBranch -v
+    - echo "✅ 功能測試完成"
+  only:
+    - develop
+    - /^feature\/.*$/
+
+integration_tests:
+  stage: test
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🔗 整合測試（主分支和開發分支）"
+    - cd stage4-conditions
+    - python3 -m pytest test_feature_app.py::TestIntegration -v
+    - echo "✅ 整合測試完成"
+  only:
+    - main
+    - develop
+
+performance_tests:
+  stage: test
+  tags:
+    - analytics
+    - devops
+  variables:
+    ENABLE_PERFORMANCE_TESTS: "true"
+  script:
+    - echo "⚡ 效能測試（僅主分支）"
+    - cd stage4-conditions
+    - python3 -m pytest test_feature_app.py::TestPerformance -v
+    - echo "✅ 效能測試完成"
+  only:
+    - main
+  when: manual
+  allow_failure: true
+
+# 🛡️ 安全檢查階段 - 條件安全掃描
+security_scan_required:
+  stage: security
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🛡️ 必要安全掃描（主分支和合併請求）"
+    - cd stage4-conditions
+    - bandit -r . -f json -o security-report.json
+    - echo "✅ 安全掃描完成"
+  artifacts:
+    reports:
+      junit: stage4-conditions/security-report.json
+    expire_in: 1 week
+  only:
+    - main
+    - merge_requests
+
+security_scan_optional:
+  stage: security
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🛡️ 可選安全掃描（其他分支）"
+    - cd stage4-conditions
+    - bandit -r . -f json -o security-report.json || true
+    - echo "✅ 可選安全掃描完成"
+  allow_failure: true
+  except:
+    - main
+    - merge_requests
+
+# 🚀 部署階段 - 環境特定部署
+deploy_review_app:
+  stage: deploy
+  tags:
+    - analytics
+    - devops
+  variables:
+    REVIEW_APP_URL: "https://$CI_COMMIT_REF_SLUG.review.example.com"
+  environment:
+    name: review/$CI_COMMIT_REF_SLUG
+    url: $REVIEW_APP_URL
+    on_stop: stop_review_app
+  script:
+    - echo "📱 部署 Review App"
+    - echo "Review App URL：$REVIEW_APP_URL"
+    - echo "環境名稱：review/$CI_COMMIT_REF_SLUG"
+    - echo "✅ Review App 部署完成"
+  only:
+    - merge_requests
+
+stop_review_app:
+  stage: deploy
+  tags:
+    - analytics
+    - devops
+  variables:
+    GIT_STRATEGY: none
+  environment:
+    name: review/$CI_COMMIT_REF_SLUG
+    action: stop
+  script:
+    - echo "🗑️ 停止 Review App"
+    - echo "清理環境：review/$CI_COMMIT_REF_SLUG"
+    - echo "✅ Review App 已停止"
+  when: manual
+  only:
+    - merge_requests
+
+deploy_staging:
+  stage: deploy
+  tags:
+    - analytics
+    - devops
+  environment:
+    name: staging
+    url: https://staging.example.com
+  script:
+    - echo "🧪 部署到測試環境"
+    - cd stage4-conditions
+    - python3 feature_app.py --mode staging --deploy
+    - echo "✅ 測試環境部署完成"
+  only:
+    - develop
+    - main
+
+deploy_production:
+  stage: deploy
+  tags:
+    - analytics
+    - devops
+  environment:
+    name: production
+    url: https://production.example.com
+  script:
+    - echo "🌟 部署到生產環境"
+    - cd stage4-conditions
+    - python3 feature_app.py --mode production --deploy
+    - echo "✅ 生產環境部署完成"
+  only:
+    - main
+  when: manual
+
+deploy_hotfix:
+  stage: deploy
+  tags:
+    - analytics
+    - devops
+  environment:
+    name: production
+    url: https://production.example.com
+  script:
+    - echo "🚨 緊急修復部署"
+    - cd stage4-conditions
+    - python3 feature_app.py --mode hotfix --deploy
+    - echo "✅ 緊急修復部署完成"
+  only:
+    - /^hotfix\/.*$/
+  when: manual
+
+# 🧹 清理階段 - 條件清理
+cleanup_feature_branch:
+  stage: cleanup
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🧹 清理功能分支資源"
+    - echo "清理分支：$CI_COMMIT_BRANCH"
+    - echo "✅ 功能分支清理完成"
+  only:
+    - /^feature\/.*$/
+  when: manual
+
+# 📅 定時任務
+scheduled_maintenance:
+  stage: cleanup
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "⏰ 定時維護任務"
+    - echo "執行時間：$(date)"
+    - echo "清理臨時檔案和快取"
+    - echo "✅ 定時維護完成"
+  only:
+    - schedules
+
+# 📝 學習重點：
+# 1. only/except: 精確控制 job 執行條件
+# 2. 正規表示式分支匹配：/^feature\/.*$/
+# 3. merge_requests: 合併請求專用 job
+# 4. environment: 動態環境管理
+# 5. when: manual/on_success/on_failure 觸發條件
+# 6. schedules: 定時任務執行
+# 7. variables: 條件變數設定
+

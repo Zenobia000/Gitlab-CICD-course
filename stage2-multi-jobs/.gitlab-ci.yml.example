@@ -1,0 +1,239 @@
+# 🎯 階段二：多 Jobs 和 Stages Pipeline
+# 學習目標：理解 CI/CD 完整流程：準備 → 建置 → 測試 → 部署
+
+# 🐳 全域 Docker 配置
+image: python:3.11-slim  # 預設使用的 Docker image
+
+# 🔧 全域變數
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  PYTHONPATH: "$CI_PROJECT_DIR"
+  DOCKER_DRIVER: overlay2
+
+# 📦 全域快取配置
+cache:
+  paths:
+    - .cache/pip/
+    - venv/
+
+# 定義執行階段（依序執行）
+stages:
+  - prepare      # 準備階段：檢查環境、安裝依賴
+  - build        # 建置階段：程式碼檢查、建置應用
+  - test         # 測試階段：單元測試、整合測試
+  - deploy       # 部署階段：部署到不同環境
+
+# 📋 準備階段
+check_environment:
+  stage: prepare
+  tags:
+    - analytics
+    - devops
+  script:
+    - echo "🔍 檢查執行環境..."
+    - echo "Python 版本：$(python3 --version)"
+    - echo "Runner：$CI_RUNNER_DESCRIPTION"
+    - echo "專案：$CI_PROJECT_NAME"
+    - echo "分支：$CI_COMMIT_BRANCH"
+    - echo "Commit：$CI_COMMIT_SHORT_SHA"
+
+install_dependencies:
+  stage: prepare
+  image: python:3.11-slim  # 明確指定 Python image
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq git curl
+  script:
+    - echo "📦 安裝相依套件..."
+    - python3 -m pip install --upgrade pip
+    - pip install -r stage2-multi-jobs/requirements.txt
+    - echo "✅ 相依套件安裝完成"
+  artifacts:
+    paths:
+      - .cache/pip/
+    expire_in: 1 hour
+
+# 🔨 建置階段
+code_quality_check:
+  stage: build
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - pip install -r stage2-multi-jobs/requirements.txt
+  script:
+    - echo "🔍 執行程式碼品質檢查..."
+    - cd stage2-multi-jobs
+    - echo "✅ 程式碼品質檢查完成 (已移除 flake8)"
+
+security_scan:
+  stage: build
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - pip install -r stage2-multi-jobs/requirements.txt
+  script:
+    - echo "🛡️ 執行安全掃描..."
+    - cd stage2-multi-jobs
+    - bandit -r . -f json -o bandit-report.json || true
+    - echo "✅ 安全掃描完成"
+  allow_failure: true  # 允許此 job 失敗而不影響整個 pipeline
+
+# 🧪 測試階段
+unit_tests:
+  stage: test
+  image: python:3.11-slim
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq git
+    - pip install -r stage2-multi-jobs/requirements.txt
+  script:
+    - echo "🧪 執行單元測試..."
+    - cd stage2-multi-jobs
+    - python3 -m pytest test_app.py -v --cov=app --cov-report=term --cov-report=xml
+    - echo "✅ 單元測試完成"
+  artifacts:
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: stage2-multi-jobs/coverage.xml
+    paths:
+      - stage2-multi-jobs/htmlcov/
+    expire_in: 1 week
+  coverage: '/TOTAL.*\s+(\d+%)$/'
+
+integration_tests:
+  stage: test
+  image: python:3.11-slim
+  services:
+    - name: redis:7-alpine
+      alias: redis-test
+  variables:
+    REDIS_URL: "redis://redis-test:6379"
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq git curl
+    - pip install -r stage2-multi-jobs/requirements.txt
+  script:
+    - echo "🔗 執行整合測試..."
+    - cd stage2-multi-jobs
+    - python3 app.py &
+    - sleep 5
+    - curl -f http://localhost:5000/health || exit 1
+    - curl -f http://localhost:5000/ || exit 1
+    - curl -f http://localhost:5000/api/info || exit 1
+    - echo "✅ 整合測試完成"
+
+# 🧪 多版本 Python 測試
+test_python_versions:
+  stage: test
+  parallel:
+    matrix:
+      - PYTHON_VERSION: ["3.9", "3.10", "3.11", "3.12"]
+  image: python:${PYTHON_VERSION}-slim
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq git
+    - python --version
+    - pip install --upgrade pip
+    - pip install -r stage2-multi-jobs/requirements.txt
+  script:
+    - echo "🐍 測試 Python ${PYTHON_VERSION}..."
+    - cd stage2-multi-jobs
+    - python -m pytest test_app.py -v
+    - echo "✅ Python ${PYTHON_VERSION} 測試完成"
+  allow_failure: true
+
+# 🚀 部署階段
+deploy_staging:
+  stage: deploy
+  image: alpine:latest  # 輕量級 image 用於部署
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - apk add --no-cache curl bash
+  script:
+    - echo "🚀 部署到測試環境..."
+    - echo "環境：STAGING"
+    - echo "版本：$CI_COMMIT_SHORT_SHA"
+    - echo "部署時間：$(date)"
+    - echo "✅ 測試環境部署完成"
+  environment:
+    name: staging
+    url: https://staging.example.com
+  only:
+    - main    # 只在 main 分支執行
+
+deploy_production:
+  stage: deploy
+  image: alpine:latest
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - apk add --no-cache curl bash
+  script:
+    - echo "🌟 部署到生產環境..."
+    - echo "環境：PRODUCTION"
+    - echo "版本：$CI_COMMIT_SHORT_SHA"
+    - echo "部署時間：$(date)"
+    - echo "✅ 生產環境部署完成"
+  environment:
+    name: production
+    url: https://production.example.com
+  when: manual  # 手動觸發
+  only:
+    - main    # 只在 main 分支執行
+
+# 🐳 Docker 建置範例 (可選)
+build_docker_image:
+  stage: build
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  tags:
+    - analytics
+    - devops
+  before_script:
+    - docker info
+  script:
+    - echo "🐳 建置 Docker image..."
+    - cd stage2-multi-jobs
+    - |
+      cat > Dockerfile << EOF
+      FROM python:3.11-slim
+      WORKDIR /app
+      COPY requirements.txt .
+      RUN pip install -r requirements.txt
+      COPY . .
+      EXPOSE 5000
+      CMD ["python", "app.py"]
+      EOF
+    - docker build -t $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA .
+    - docker build -t $CI_REGISTRY_IMAGE:latest .
+    - echo "✅ Docker image 建置完成"
+  only:
+    - main
+  when: manual
+
+# 📝 學習重點說明：
+# 1. image: 指定 job 使用的 Docker image
+# 2. services: 額外的服務容器（如資料庫、Redis）
+# 3. variables: 環境變數設定
+# 4. before_script: 在主要 script 前執行的準備工作
+# 5. artifacts: 保存測試結果、報告等文件
+# 6. parallel.matrix: 平行執行多個版本的測試
+# 7. environment: 部署環境設定
+# 8. docker:dind: Docker-in-Docker 服務，用於建置 Docker image

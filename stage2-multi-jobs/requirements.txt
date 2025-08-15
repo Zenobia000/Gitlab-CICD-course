@@ -1,0 +1,18 @@
+# Flask Web 框架
+Flask==3.0.0
+
+# 測試框架
+pytest==7.4.4
+pytest-cov==4.1.0
+
+# 程式碼品質檢查
+flake8==7.0.0
+black==24.8.0
+
+# 安全檢查
+bandit==1.7.5
+
+# 依賴檢查
+safety==3.2.11
+
+

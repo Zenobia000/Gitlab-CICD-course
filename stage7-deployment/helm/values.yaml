@@ -1,0 +1,351 @@
+# Default values for deployment-app.
+# This is a YAML-formatted file.
+
+# 全域配置
+global:
+  imageRegistry: "registry.gitlab.com"
+  imagePullSecrets: []
+  storageClass: ""
+
+# 應用程式配置
+app:
+  name: deployment-app
+  version: "7.0.0"
+
+# 映像配置
+image:
+  registry: registry.gitlab.com
+  repository: project/deployment-app
+  tag: "latest"
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+# 部署配置
+deployment:
+  strategy: RollingUpdate  # RollingUpdate, Recreate, BlueGreen, Canary
+  rollingUpdate:
+    maxUnavailable: 25%
+    maxSurge: 25%
+  
+  # 藍綠部署配置
+  blueGreen:
+    autoPromotionEnabled: false
+    scaleDownDelaySeconds: 30
+    prePromotionAnalysis:
+      templates: []
+      args: []
+    postPromotionAnalysis:
+      templates: []
+      args: []
+  
+  # 金絲雀部署配置
+  canary:
+    enabled: false
+    weight: 20
+    maxWeight: 50
+    weightIncrement: 10
+    interval: "1m"
+    threshold: 5
+    analysis:
+      templates: []
+      args: []
+
+# 副本配置
+replicaCount: 3
+
+# 自動擴縮配置
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Percent
+          value: 10
+          periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+        - type: Percent
+          value: 50
+          periodSeconds: 60
+
+# Pod 中斷預算
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+  # maxUnavailable: 1
+
+# 服務配置
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 5000
+  annotations: {}
+  
+  # 多服務配置 (藍綠部署)
+  blue:
+    enabled: true
+    port: 80
+    targetPort: 5000
+  green:
+    enabled: true
+    port: 80
+    targetPort: 5000
+  
+  # 金絲雀服務
+  canary:
+    enabled: false
+    port: 80
+    targetPort: 5000
+
+# Ingress 配置
+ingress:
+  enabled: true
+  className: "nginx"
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # 金絲雀註解 (當啟用時)
+    # nginx.ingress.kubernetes.io/canary: "true"
+    # nginx.ingress.kubernetes.io/canary-weight: "20"
+  hosts:
+    - host: deployment-app.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: deployment-app-tls
+      hosts:
+        - deployment-app.example.com
+
+# 資源配置
+resources:
+  limits:
+    cpu: 500m
+    memory: 512Mi
+  requests:
+    cpu: 250m
+    memory: 256Mi
+
+# 節點選擇器
+nodeSelector: {}
+
+# 容忍度
+tolerations: []
+
+# 親和性
+affinity: {}
+
+# 安全上下文
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 3000
+  fsGroup: 2000
+
+podSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+    - ALL
+
+# 健康檢查
+livenessProbe:
+  httpGet:
+    path: /health
+    port: 5000
+  initialDelaySeconds: 30
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /ready
+    port: 5000
+  initialDelaySeconds: 5
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+startupProbe:
+  httpGet:
+    path: /health
+    port: 5000
+  initialDelaySeconds: 10
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 30
+
+# 環境變數
+env: []
+  # - name: ENVIRONMENT
+  #   value: "production"
+
+# 配置映射
+configMap:
+  enabled: true
+  data: {}
+
+# 秘密
+secret:
+  enabled: true
+  data: {}
+
+# 服務帳戶
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+# RBAC
+rbac:
+  create: true
+  rules: []
+
+# 儲存卷
+persistence:
+  enabled: false
+  storageClass: ""
+  accessMode: ReadWriteOnce
+  size: 8Gi
+  annotations: {}
+
+# 初始化容器
+initContainers: []
+
+# Sidecar 容器
+sidecarContainers: []
+
+# 額外的卷
+extraVolumes: []
+
+# 額外的卷掛載
+extraVolumeMounts: []
+
+# Pod 標籤
+podLabels: {}
+
+# Pod 註解
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "5000"
+  prometheus.io/path: "/metrics"
+
+# 測試
+tests:
+  enabled: true
+  image:
+    repository: busybox
+    tag: latest
+    pullPolicy: IfNotPresent
+
+# 監控配置
+monitoring:
+  enabled: true
+  
+  # Prometheus
+  prometheus:
+    enabled: true
+    namespace: monitoring
+    release: prometheus
+  
+  # Grafana
+  grafana:
+    enabled: true
+    namespace: monitoring
+    release: grafana
+  
+  # ServiceMonitor
+  serviceMonitor:
+    enabled: true
+    namespace: monitoring
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
+    annotations: {}
+
+# 日誌配置
+logging:
+  level: INFO
+  format: json
+  output: stdout
+
+# 外部依賴配置
+dependencies:
+  # Redis
+  redis:
+    enabled: true
+    host: redis-master
+    port: 6379
+    auth:
+      enabled: true
+      password: ""
+    
+  # PostgreSQL
+  postgresql:
+    enabled: true
+    host: postgresql
+    port: 5432
+    database: deployment_app
+    username: postgres
+    auth:
+      password: ""
+
+# 網路策略
+networkPolicy:
+  enabled: false
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress: []
+
+# 功能開關
+features:
+  blueGreen: true
+  canary: true
+  rollback: true
+  monitoring: true
+  tracing: false
+
+# 環境特定配置
+environments:
+  development:
+    replicaCount: 1
+    resources:
+      limits:
+        cpu: 200m
+        memory: 256Mi
+      requests:
+        cpu: 100m
+        memory: 128Mi
+    autoscaling:
+      enabled: false
+  
+  staging:
+    replicaCount: 2
+    resources:
+      limits:
+        cpu: 500m
+        memory: 512Mi
+      requests:
+        cpu: 200m
+        memory: 256Mi
+  
+  production:
+    replicaCount: 3
+    resources:
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+      requests:
+        cpu: 500m
+        memory: 512Mi
+

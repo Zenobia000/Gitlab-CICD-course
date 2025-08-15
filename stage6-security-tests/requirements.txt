@@ -1,0 +1,112 @@
+# Stage 6 - 安全掃描和進階測試依賴
+
+# Web 框架
+Flask==3.0.0
+Werkzeug==3.0.1
+
+# HTTP 客戶端
+requests==2.31.0
+httpx==0.25.2
+
+# 測試框架
+pytest==7.4.2
+pytest-cov==4.1.0
+pytest-benchmark==4.0.0
+pytest-xdist==3.5.0
+
+# 安全掃描工具
+bandit==1.7.5
+safety==2.3.5
+semgrep==1.45.0
+
+# 機密檢測
+detect-secrets==1.4.0
+truffleHog==2.2.1
+
+# 程式碼品質檢查
+flake8==6.0.0
+pylint==3.0.3
+black==23.11.0
+isort==5.12.0
+
+# 複雜度分析
+radon==6.0.1
+lizard==1.17.10
+
+# 系統監控和效能
+psutil==5.9.6
+memory-profiler==0.61.0
+
+# 密碼學和安全
+cryptography==41.0.7
+bcrypt==4.0.1
+passlib==1.7.4
+
+# Web 安全測試
+selenium==4.15.2
+python-owasp-zap-v2.4==0.0.21
+
+# 容器安全掃描工具依賴
+trivy==0.47.0  # 需要外部安裝
+
+# 日誌和監控
+structlog==23.2.0
+rich==13.7.0
+
+# 資料處理
+pandas==2.1.4
+numpy==1.24.4
+
+# 配置管理
+pydantic==2.5.2
+python-dotenv==1.0.0
+
+# JSON 和資料格式
+orjson==3.9.10
+pyyaml==6.0.1
+
+# 時間處理
+python-dateutil==2.8.2
+
+# 網路分析
+scapy==2.5.0
+
+# 額外的安全工具
+pip-audit==2.6.1  # 依賴漏洞掃描
+
+# 測試資料生成
+faker==20.1.0
+
+# 報告生成
+jinja2==3.1.2
+matplotlib==3.8.2
+plotly==5.17.0
+
+# 資料庫 (用於測試)
+sqlite3  # Python 內建
+
+# 合規性檢查工具
+# (大部分合規檢查將使用自定義實作)
+
+# 效能測試工具
+locust==2.17.0  # 負載測試
+
+# 靜態分析工具
+mypy==1.7.1
+vulture==2.10  # 死代碼檢測
+
+# Web 爬蟲和測試
+beautifulsoup4==4.12.2
+
+# 並行處理
+concurrent-futures==3.1.1
+
+# API 測試
+tavern==2.7.0
+
+# 模糊測試
+atheris==2.3.0  # Google 的模糊測試框架
+
+# 網路安全
+nmap==0.0.1  # Python nmap 包裝器
+
